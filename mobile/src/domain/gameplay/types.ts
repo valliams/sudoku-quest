@@ -6,18 +6,17 @@ export type GameStatus = 'active' | 'paused' | 'completed' | 'failed' | 'abandon
 export type GameOutcome = 'completed' | 'failed' | 'abandoned';
 export type HintSource = 'daily_free' | 'rewarded';
 
-export interface BoardSnapshot {
-  board: Grid;
-  notes: NotesGrid;
+/** One cell touched by a move. Only touched cells are stored, so autosaves stay small. */
+export interface CellChange {
+  index: number;
+  before: { value: CellValue; notes: Digit[] };
+  after: { value: CellValue; notes: Digit[] };
 }
 
 export interface UndoEntry {
-  before: BoardSnapshot;
-  after: BoardSnapshot;
+  changes: CellChange[];
   /** True when the entry placed an incorrect digit (undo must NOT reverse mistakes or lives). */
   wasMistake: boolean;
-  /** True when the entry came from applying a hint (locked in place, not undone). */
-  wasHint: boolean;
 }
 
 export interface ActiveGameState {

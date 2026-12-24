@@ -5,7 +5,6 @@ export type ThemePreference = 'system' | 'light' | 'dark';
 export interface AppSettings {
   theme: ThemePreference;
   hapticsEnabled: boolean;
-  soundEnabled: boolean;
   highlightConflicts: boolean;
   highlightSameDigit: boolean;
   autoCleanNotes: boolean;
@@ -15,7 +14,6 @@ export interface AppSettings {
 export const DEFAULT_APP_SETTINGS: AppSettings = {
   theme: 'system',
   hapticsEnabled: true,
-  soundEnabled: true,
   highlightConflicts: true,
   highlightSameDigit: true,
   autoCleanNotes: true,
@@ -33,7 +31,14 @@ export class SettingsRepository {
     for (const row of rows) {
       const k = row.key as keyof AppSettings;
       if (k in merged) {
-        (merged as unknown as Record<string, unknown>)[k] = JSON.parse(row.value_json);
+        try {
+          const value: unknown = JSON.parse(row.value_json);
+          if (typeof value === typeof DEFAULT_APP_SETTINGS[k]) {
+            (merged as unknown as Record<string, unknown>)[k] = value;
+          }
+        } catch {
+          // Keep the default for an unreadable value.
+        }
       }
     }
     return merged;

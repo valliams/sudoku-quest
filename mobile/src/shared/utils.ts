@@ -32,3 +32,21 @@ export function computeBackoffDelayMs(attempts: number, baseMs = 2000, maxMs = 5
   const jitter = exp * 0.25 * jitterFn();
   return Math.round(exp + jitter);
 }
+
+const MONTHS = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+] as const;
+
+/** "2026-12-24" -> "December 24" */
+export function formatDayLabel(isoDate: string): string {
+  const [, month, day] = isoDate.split('-').map(Number);
+  return `${MONTHS[(month ?? 1) - 1]} ${day}`;
+}
+
+/** Time left until `iso`, e.g. "5h 12m". */
+export function formatTimeUntil(iso: string, now: Date = new Date()): string {
+  const minutes = Math.max(1, Math.ceil((Date.parse(iso) - now.getTime()) / 60_000));
+  const hours = Math.floor(minutes / 60);
+  return hours > 0 ? `${hours}h ${minutes % 60}m` : `${minutes}m`;
+}

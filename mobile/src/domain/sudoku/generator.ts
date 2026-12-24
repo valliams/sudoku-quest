@@ -169,9 +169,10 @@ function carvePuzzle(
 
 /**
  * Generates a valid, uniquely solvable 9×9 Sudoku puzzle for the requested difficulty.
+ * Yields between attempts so callers can keep the UI responsive.
  * Uses bounded retries and guarantees `hasUniqueSolution(puzzle) === true`.
  */
-export function generatePuzzle(options: GeneratePuzzleOptions): GeneratedPuzzle {
+function* generationSteps(options: GeneratePuzzleOptions): Generator<void, GeneratedPuzzle, void> {
   const { difficulty } = options;
   const profile = DIFFICULTY_PROFILES[difficulty];
   if (!profile) {
@@ -188,6 +189,7 @@ export function generatePuzzle(options: GeneratePuzzleOptions): GeneratedPuzzle 
   let bestDistance = Number.POSITIVE_INFINITY;
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    if (attempt > 0) yield;
     const attemptRng = createSeededRng(`${seed}:${GENERATOR_VERSION}:${difficulty}:${attempt}`);
     const solution = solveGrid(createEmptyGrid(), attemptRng);
     if (!solution || !isSolvedGrid(solution)) {
@@ -236,6 +238,26 @@ export function generatePuzzle(options: GeneratePuzzleOptions): GeneratedPuzzle 
   );
 }
 
+export function generatePuzzle(options: GeneratePuzzleOptions): GeneratedPuzzle {
+  const steps = generationSteps(options);
+  let step = steps.next();
+  while (!step.done) step = steps.next();
+  return step.value;
+}
+
+/** Same output as `generatePuzzle`, but hands control back to the event loop between attempts. */
+export async function generatePuzzleAsync(options: GeneratePuzzleOptions): Promise<GeneratedPuzzle> {
+  const breathe = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+  const steps = generationSteps(options);
+  await breathe();
+  let step = steps.next();
+  while (!step.done) {
+    await breathe();
+    step = steps.next();
+  }
+  return step.value;
+}
+
 /**
  * Deterministic daily challenge descriptor derived purely from UTC date string (YYYY-MM-DD).
  */
@@ -269,11 +291,15 @@ export function getDailyChallengeMeta(dateStr: string): {
   };
 }
 
+function dailyOptions(dateStr: string): GeneratePuzzleOptions {
+  const { difficulty, seed, puzzleId } = getDailyChallengeMeta(dateStr);
+  return { difficulty, seed, puzzleId };
+}
+
 export function generateDailyPuzzle(dateStr: string): GeneratedPuzzle {
-  const meta = getDailyChallengeMeta(dateStr);
-  return generatePuzzle({
-    difficulty: meta.difficulty,
-    seed: meta.seed,
-    puzzleId: meta.puzzleId,
-  });
+  return generatePuzzle(dailyOptions(dateStr));
+}
+
+export function generateDailyPuzzleAsync(dateStr: string): Promise<GeneratedPuzzle> {
+  return generatePuzzleAsync(dailyOptions(dateStr));
 }

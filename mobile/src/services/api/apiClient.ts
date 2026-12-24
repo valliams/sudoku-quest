@@ -48,6 +48,7 @@ export interface ApiClientConfig {
   baseUrl: string;
   tokenStore: SecureTokenStore;
   fetchImpl?: typeof fetch;
+  timeoutMs?: number;
 }
 
 export interface SyncEventSubmission {
@@ -93,12 +94,25 @@ export class ApiClient {
   private readonly baseUrl: string;
   private readonly tokenStore: SecureTokenStore;
   private readonly fetchImpl: typeof fetch;
+  private readonly timeoutMs: number;
   private refreshInFlight: Promise<boolean> | null = null;
 
   constructor(config: ApiClientConfig) {
     this.baseUrl = config.baseUrl.replace(/\/$/, '');
     this.tokenStore = config.tokenStore;
     this.fetchImpl = config.fetchImpl ?? fetch;
+    this.timeoutMs = config.timeoutMs ?? 10_000;
+  }
+
+  /** `fetch` has no default timeout; a stalled connection must not hang the caller forever. */
+  private async fetchWithTimeout(url: string, init: RequestInit): Promise<Response> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    try {
+      return await this.fetchImpl(url, { ...init, signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private async request<T>(
@@ -123,7 +137,7 @@ export class ApiClient {
       headers['Authorization'] = `Bearer ${tokens.accessToken}`;
     }
 
-    const res = await this.fetchImpl(`${this.baseUrl}${path}`, {
+    const res = await this.fetchWithTimeout(`${this.baseUrl}${path}`, {
       ...init,
       headers,
     });
@@ -159,13 +173,16 @@ export class ApiClient {
       try {
         const tokens = await this.tokenStore.getTokens();
         if (!tokens?.refreshToken) return false;
-        const res = await this.fetchImpl(`${this.baseUrl}/auth/refresh`, {
+        const res = await this.fetchWithTimeout(`${this.baseUrl}/auth/refresh`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ refreshToken: tokens.refreshToken }),
         });
         if (!res.ok) {
-          await this.tokenStore.clearTokens();
+          // Only a definitive rejection ends the session; keep it through outages and rate limits.
+          if (res.status === 400 || res.status === 401 || res.status === 403) {
+            await this.tokenStore.clearTokens();
+          }
           return false;
         }
         const data = (await res.json()) as { accessToken: string; refreshToken: string };

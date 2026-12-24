@@ -1,10 +1,12 @@
-import React from 'react';
+import React, { memo } from 'react';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { ALL_DIGITS, type Digit, type Grid } from '../../domain/sudoku/types';
 import type { ThemePalette } from '../../shared/theme';
 
 interface NumberPadProps {
   board: Grid;
+  solution: Grid;
   notesMode: boolean;
   canUndo: boolean;
   canRedo: boolean;
@@ -18,8 +20,9 @@ interface NumberPadProps {
   onHint: () => void;
 }
 
-export function NumberPad({
+export const NumberPad = memo(function NumberPad({
   board,
+  solution,
   notesMode,
   canUndo,
   canRedo,
@@ -33,47 +36,50 @@ export function NumberPad({
   onHint,
 }: NumberPadProps) {
   const counts = new Array<number>(10).fill(0);
-  for (const val of board) {
-    if (val >= 1 && val <= 9) counts[val]!++;
-  }
+  // Misplaced digits don't count, otherwise a wrong 5 would block placing the last correct 5.
+  board.forEach((val, i) => {
+    if (val !== 0 && val === solution[i]) counts[val]!++;
+  });
 
   return (
     <View style={styles.container}>
       {/* Clean Open-Canvas Action Bar */}
       <View style={styles.toolbar}>
         <ActionIconButton
-          icon="↩"
+          icon="arrow-undo"
           label="Undo"
           disabled={!canUndo}
           theme={theme}
           onPress={onUndo}
         />
         <ActionIconButton
-          icon="↪"
+          icon="arrow-redo"
           label="Redo"
           disabled={!canRedo}
           theme={theme}
           onPress={onRedo}
         />
         <ActionIconButton
-          icon="⌫"
+          icon="backspace-outline"
           label="Erase"
           theme={theme}
           onPress={onErase}
         />
         <ActionIconButton
-          icon="✎"
+          icon="pencil"
           label="Notes"
           active={notesMode}
           badge={notesMode ? 'ON' : 'OFF'}
+          spokenLabel={`Notes ${notesMode ? 'on' : 'off'}`}
           badgeColor={notesMode ? theme.accent : theme.textMuted}
           theme={theme}
           onPress={onToggleNotes}
         />
         <ActionIconButton
-          icon="💡"
+          icon="bulb-outline"
           label="Hint"
           badge={hintBadgeLabel}
+          spokenLabel={`Hint, ${hintBadgeLabel} available`}
           badgeColor={theme.accent}
           theme={theme}
           onPress={onHint}
@@ -91,7 +97,8 @@ export function NumberPad({
               onPress={() => onDigit(d)}
               disabled={exhausted}
               accessibilityRole="button"
-              accessibilityLabel={`Digit ${d}, ${remaining} remaining`}
+              accessibilityLabel={`${notesMode ? 'Note' : 'Digit'} ${d}, ${remaining} remaining`}
+              accessibilityState={{ disabled: exhausted }}
               style={({ pressed }) => [
                 styles.digitButton,
                 {
@@ -102,6 +109,7 @@ export function NumberPad({
               ]}
             >
               <Text
+                allowFontScaling={false}
                 style={[
                   styles.digitText,
                   {
@@ -116,6 +124,7 @@ export function NumberPad({
                 {d}
               </Text>
               <Text
+                allowFontScaling={false}
                 style={[
                   styles.remainingText,
                   { color: exhausted ? theme.success : theme.textMuted },
@@ -127,17 +136,9 @@ export function NumberPad({
           );
         })}
       </View>
-
-      {notesMode ? (
-        <View style={[styles.notesHintPill, { backgroundColor: theme.accentSoft }]}>
-          <Text style={[styles.notesHintText, { color: theme.accent }]}>
-            ✎ Pencil Notes Mode — tap digits to toggle candidates
-          </Text>
-        </View>
-      ) : null}
     </View>
   );
-}
+});
 
 function ActionIconButton({
   icon,
@@ -145,15 +146,17 @@ function ActionIconButton({
   active,
   disabled,
   badge,
+  spokenLabel,
   badgeColor,
   theme,
   onPress,
 }: {
-  icon: string;
+  icon: React.ComponentProps<typeof Ionicons>['name'];
   label: string;
   active?: boolean;
   disabled?: boolean;
   badge?: string;
+  spokenLabel?: string;
   badgeColor?: string;
   theme: ThemePalette;
   onPress: () => void;
@@ -163,7 +166,8 @@ function ActionIconButton({
       onPress={onPress}
       disabled={disabled}
       accessibilityRole="button"
-      accessibilityLabel={badge ? `${label}, ${badge}` : label}
+      accessibilityLabel={spokenLabel ?? label}
+      accessibilityState={{ disabled: Boolean(disabled), selected: Boolean(active) }}
       style={({ pressed }) => [
         styles.actionBtn,
         {
@@ -180,14 +184,7 @@ function ActionIconButton({
           },
         ]}
       >
-        <Text
-          style={[
-            styles.actionGlyph,
-            { color: active ? theme.accent : theme.textSecondary },
-          ]}
-        >
-          {icon}
-        </Text>
+        <Ionicons name={icon} size={24} color={active ? theme.accent : theme.textSecondary} />
         {badge ? (
           <View
             style={[
@@ -195,12 +192,13 @@ function ActionIconButton({
               { backgroundColor: badgeColor ?? theme.accent },
             ]}
           >
-            <Text style={styles.badgeText}>{badge}</Text>
+            <Text allowFontScaling={false} style={styles.badgeText}>{badge}</Text>
           </View>
         ) : null}
       </View>
       <Text
         numberOfLines={1}
+        maxFontSizeMultiplier={1.2}
         style={[
           styles.actionLabel,
           { color: active ? theme.accent : theme.textSecondary },
@@ -239,11 +237,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
-  },
-  actionGlyph: {
-    fontSize: 25,
-    fontWeight: '500',
-    includeFontPadding: false,
   },
   badgePill: {
     position: 'absolute',
@@ -289,15 +282,5 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
-  },
-  notesHintPill: {
-    alignSelf: 'center',
-    paddingHorizontal: 14,
-    paddingVertical: 6,
-    borderRadius: 999,
-  },
-  notesHintText: {
-    fontSize: 11,
-    fontWeight: '700',
   },
 });
