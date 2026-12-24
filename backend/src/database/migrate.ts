@@ -12,6 +12,8 @@ async function main() {
   await client.connect();
 
   try {
+    // Several instances may start together; the lock is released when the connection closes.
+    await client.query('SELECT pg_advisory_lock(727001)');
     await client.query(`
       CREATE TABLE IF NOT EXISTS schema_migrations (
         version TEXT PRIMARY KEY,

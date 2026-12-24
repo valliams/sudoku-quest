@@ -1,9 +1,10 @@
 import React from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
 import { useGameStore } from '../src/state/gameStore';
 import type { ThemePalette } from '../src/shared/theme';
+import { showDialog } from '../src/shared/dialog';
 import { useAppTheme } from '../src/shared/useAppTheme';
 import type { ThemePreference } from '../src/data/repositories/settingsRepository';
 
@@ -34,7 +35,7 @@ export default function SettingsScreen() {
   const isLinked = player?.accountStatus === 'linked';
 
   const handleReset = () => {
-    Alert.alert(
+    showDialog(
       'Reset all progress?',
       isLinked
         ? 'This deletes the games, statistics and achievements on this device, including results that have not synced yet. Your cloud account is not affected.'
@@ -50,12 +51,12 @@ export default function SettingsScreen() {
     try {
       await action();
     } catch {
-      Alert.alert('Something went wrong', 'Check your connection and try again.');
+      showDialog('Something went wrong', 'Check your connection and try again.');
     }
   };
 
   const handleDeleteAccount = () => {
-    Alert.alert(
+    showDialog(
       'Delete cloud account?',
       'This revokes all sessions and requests deletion of your cloud account data. Local guest gameplay can still continue on this device.',
       [

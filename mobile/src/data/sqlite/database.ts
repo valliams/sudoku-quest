@@ -96,13 +96,27 @@ export function serializeDatabase(db: SqlDatabase): SqlDatabase {
  */
 export async function openExpoDatabase(dbName = 'sudoku_quest.db'): Promise<SqlDatabase> {
   const SQLite = await import('expo-sqlite');
-  const nativeDb = await SQLite.openDatabaseAsync(dbName);
+  const nativeDb = await SQLite.openDatabaseAsync(dbName).catch((err: unknown) => {
+    // Browsers let only one tab at a time hold the database files.
+    if (process.env.EXPO_OS === 'web' && String(err).includes('createSyncAccessHandle')) {
+      throw new Error('The game is already open in another tab. Close that tab, then retry.');
+    }
+    throw err;
+  });
   const baseExecutor = wrapNativeExecutor(nativeDb);
 
   const adapter: SqlDatabase = {
     ...baseExecutor,
     async withTransactionAsync<T>(fn: (tx: SqlExecutor) => Promise<T>): Promise<T> {
       let result!: T;
+      // EXPO_OS is set at build time. Importing all of react-native here crashes on iOS.
+      if (process.env.EXPO_OS === 'web') {
+        // Browsers have a single connection. `serializeDatabase` keeps other queries out.
+        await nativeDb.withTransactionAsync(async () => {
+          result = await fn(baseExecutor);
+        });
+        return result;
+      }
       await nativeDb.withExclusiveTransactionAsync(async (txn) => {
         result = await fn(wrapNativeExecutor(txn));
       });

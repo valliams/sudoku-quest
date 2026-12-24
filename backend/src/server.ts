@@ -7,7 +7,9 @@ import { createApp } from './app.js';
 
 const config = loadConfig();
 const logger = createLogger(config.logLevel);
-const store = new PostgresStore(config.databaseUrl);
+const store = new PostgresStore(config.databaseUrl, (err) => {
+  logger.warn({ errMessage: err.message }, 'Idle database connection lost');
+});
 const identityVerifier = new JwksIdentityTokenVerifier(config);
 const admobKeyProvider = new GoogleAdmobKeyProvider(
   config.admob.verifierKeysUrl,
@@ -28,6 +30,7 @@ const server = app.listen(config.port, () => {
 
 async function shutdown(signal: string) {
   logger.info({ signal }, 'Shutting down server');
+  setTimeout(() => process.exit(1), 10_000).unref(); // A stuck request must not block a restart.
   server.close(async () => {
     await store.close();
     process.exit(0);

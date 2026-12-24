@@ -1,6 +1,5 @@
 import React from 'react';
 import {
-  Alert,
   Image,
   Pressable,
   ScrollView,
@@ -15,6 +14,7 @@ import { ACHIEVEMENT_CATALOG } from '../../src/domain/progression/achievements';
 import { computeLevelProgress } from '../../src/domain/progression/xp';
 import { useGameStore } from '../../src/state/gameStore';
 import type { ThemePalette } from '../../src/shared/theme';
+import { showDialog } from '../../src/shared/dialog';
 import { useAppTheme } from '../../src/shared/useAppTheme';
 import { formatTimeUntil } from '../../src/shared/utils';
 
@@ -37,14 +37,14 @@ export default function MeScreen() {
   const isLinked = player?.accountStatus === 'linked';
 
   const handleAbout = () => {
-    Alert.alert(
+    showDialog(
       'About Sudoku Quest',
       `Version ${APP_VERSION}\n\nSudoku crafted for calm, focused play. Works fully offline, with three lives per game and one free hint every day.`,
     );
   };
 
   const handlePrivacy = () => {
-    Alert.alert(
+    showDialog(
       'Privacy & Data',
       isLinked
         ? 'Your games and statistics are stored on this device. Finished games, XP and hint usage are also backed up to your account. You can delete your account in Settings.'
@@ -61,7 +61,7 @@ export default function MeScreen() {
           : `You have used today's free hint.${
               hintGate.nextResetAt ? ` The next one arrives in ${formatTimeUntil(hintGate.nextResetAt)}.` : ''
             }`;
-    Alert.alert('Daily Free Hint', `${statusText}\n\nA hint is only used up when you place it on the board.`);
+    showDialog('Daily Free Hint', `${statusText}\n\nA hint is only used up when you place it on the board.`);
   };
 
   return (

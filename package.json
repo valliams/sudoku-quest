@@ -4,6 +4,7 @@
   "private": true,
   "description": "Sudoku Quest — Offline-first mobile Sudoku app with personal sync backend and AdMob SSV rewarded hints",
   "scripts": {
+    "setup": "npm --prefix backend ci && npm --prefix mobile ci",
     "typecheck": "npm run typecheck:backend && npm run typecheck:mobile",
     "typecheck:backend": "npm --prefix backend run typecheck",
     "typecheck:mobile": "npm --prefix mobile run typecheck",
@@ -15,6 +16,15 @@
     "start:mobile": "npm --prefix mobile start",
     "lint": "npm run lint:backend && npm run lint:mobile",
     "lint:backend": "npm --prefix backend run typecheck",
-    "lint:mobile": "npm --prefix mobile run typecheck"
+    "lint:mobile": "npm --prefix mobile run typecheck",
+    "migrate": "npm --prefix backend run migrate",
+    "docker:dev": "docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build",
+    "web": "npm --prefix mobile run web",
+    "build:web": "npm --prefix mobile run build:web",
+    "android": "npm --prefix mobile run android",
+    "ios": "npm --prefix mobile run ios"
+  },
+  "engines": {
+    "node": ">=22.13.0"
   }
 }

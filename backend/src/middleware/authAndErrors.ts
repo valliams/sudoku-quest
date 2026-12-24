@@ -81,6 +81,19 @@ export function errorHandler(logger: Logger) {
       return;
     }
 
+    // Body parser errors (malformed JSON, body too large) carry a client status.
+    const status = (err as { status?: unknown } | null)?.status;
+    if (typeof status === 'number' && status >= 400 && status < 500) {
+      res.status(status).json({
+        error: {
+          code: status === 413 ? 'PAYLOAD_TOO_LARGE' : 'INVALID_REQUEST',
+          message: status === 413 ? 'Request body is too large.' : 'The request could not be parsed.',
+          requestId,
+        },
+      });
+      return;
+    }
+
     // Never log raw query strings (especially on /ads/admob/ssv) or secrets.
     logger.error(
       {

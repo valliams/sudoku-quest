@@ -54,6 +54,11 @@
     "experiments": {
       "typedRoutes": true
     },
-    "backgroundColor": "#F4F6FA"
+    "backgroundColor": "#F4F6FA",
+    "web": {
+      "bundler": "metro",
+      "output": "single",
+      "favicon": "./assets/icon.png"
+    }
   }
 }

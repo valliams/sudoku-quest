@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   AppState,
   Modal,
   Pressable,
@@ -24,6 +23,7 @@ import { calculateGameXp } from '../src/domain/progression/xp';
 import type { Digit } from '../src/domain/sudoku/types';
 import { useGameStore } from '../src/state/gameStore';
 import { DIFFICULTY_LABELS } from '../src/shared/difficulty';
+import { showDialog } from '../src/shared/dialog';
 import { useAppTheme } from '../src/shared/useAppTheme';
 import { formatDuration } from '../src/shared/utils';
 
@@ -70,7 +70,7 @@ const onHint = () => void openHintPreview();
 
 const handleApplyHint = async () => {
   const result = await applyPreviewedHint();
-  if (!result.ok) Alert.alert('Hint not used', result.error ?? 'Please try again.');
+  if (!result.ok) showDialog('Hint not used', result.error ?? 'Please try again.');
 };
 
 export default function GameScreen() {
@@ -164,12 +164,12 @@ export default function GameScreen() {
         ? await startDailyChallenge()
         : await startNewGame(activeGame.difficulty);
     if (!started) {
-      Alert.alert('Could not start the puzzle', useGameStore.getState().lastError ?? 'Please try again.');
+      showDialog('Could not start the puzzle', useGameStore.getState().lastError ?? 'Please try again.');
     }
   };
 
   const confirmNewPuzzle = () => {
-    Alert.alert('Start a new puzzle?', 'This ends your current game.', [
+    showDialog('Start a new puzzle?', 'This ends your current game.', [
       { text: 'Cancel', style: 'cancel' },
       { text: 'New Puzzle', style: 'destructive', onPress: () => void playNext() },
     ]);

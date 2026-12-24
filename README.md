@@ -1,6 +1,6 @@
 # Sudoku Quest
 
-Offline-first, minimal Android & iOS Sudoku game with optional Google/Apple sign-in, a personal Node.js + Express + PostgreSQL sync backend, daily free hints, and AdMob rewarded-ad hints verified via server-side verification (SSV).
+Offline-first, minimal Android, iOS & web Sudoku game with optional Google/Apple sign-in, a personal Node.js + Express + PostgreSQL sync backend, daily free hints, and AdMob rewarded-ad hints verified via server-side verification (SSV).
 
 ## Architecture Overview
 
@@ -21,26 +21,57 @@ Offline-first, minimal Android & iOS Sudoku game with optional Google/Apple sign
 - **Auto note-cleaning** — Enabled by default (toggleable in Settings).
 - **XP & streak rules** — Easy 50 / Medium 100 / Hard 175 / Expert 275 / Master 400 base XP, plus bonuses for flawless/hint-free runs and daily challenges. Streak increments with at least one completed puzzle per UTC day.
 
-## Commands
+## Running the app
+
+Needs **Node 22.13 or newer**. The game itself is offline-first and does not need the backend.
 
 ```bash
-# Install dependencies
-npm --prefix backend install
-npm --prefix mobile install
+npm run setup          # install backend and mobile dependencies
+```
 
-# Typecheck
-npm run typecheck
+### Game
 
-# Run tests
-npm run test
+| Target | Command | Also needs |
+| --- | --- | --- |
+| Web (dev) | `npm run web` | A current browser |
+| Web (static build) | `npm run build:web`, then host `mobile/dist` | HTTPS, and unknown paths served as `index.html` |
+| Android | `npm run android` | Android SDK, JDK 17, and a device or emulator |
+| iOS | `npm run ios` | macOS, Xcode, CocoaPods |
 
-# Backend dev & build
+In browsers, progress lives in that browser's private storage, which requires `localhost` or HTTPS.
+
+### Backend
+
+With Docker Compose 2.24 or newer. No configuration is needed, and the schema is created automatically:
+
+```bash
+npm run docker:dev     # API on http://localhost:3000, PostgreSQL on localhost:5432
+```
+
+Without Docker, start a PostgreSQL 16 matching `DATABASE_URL` in `.env.example`, then:
+
+```bash
+cp .env.example backend/.env
+npm run migrate
 npm run dev:backend
-npm run build:backend
-npm --prefix backend run migrate
+```
 
-# Mobile dev
-npm run start:mobile
+Variables starting with `EXPO_PUBLIC_` belong in `mobile/.env`, not `backend/.env`.
+
+### Production
+
+1. Copy `.env.example` to `backend/.env` and set `JWT_ACCESS_SECRET` (`openssl rand -hex 32`). The API refuses to start with a placeholder.
+2. Set `POSTGRES_PASSWORD` in a `.env` file next to `docker-compose.yml`, before the first start.
+3. Set `server_name` in `infra/nginx.conf`, and put `fullchain.pem` and `privkey.pem` in `infra/certs/`.
+4. Run `docker compose up -d --build`. Migrations run before the API starts.
+
+### Checks
+
+```bash
+npm run typecheck
+npm test
+# Also run the backend tests against a migrated, disposable PostgreSQL database:
+TEST_DATABASE_URL=postgresql://... npm run test:backend
 ```
 
 ## Mobile release status
@@ -54,7 +85,7 @@ The mobile app (Expo SDK 58) ships as a **guest-only, fully offline** game. Thes
 
 ## Security & Production Checklist
 
-1. Copy `.env.example` to `backend/.env` and replace all placeholder secrets.
+1. Follow [Production](#production) and replace all placeholder secrets.
 2. Never use production AdMob ad unit IDs in development or staging.
 3. Configure Google/Apple OAuth client IDs and bundle IDs in both backend and mobile EAS profiles.
 4. Keep PostgreSQL private on the internal Docker network; expose only Nginx over TLS 1.2/1.3.

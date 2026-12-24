@@ -52,7 +52,7 @@ const syncEventSchema = z.object({
   eventType: z.enum(['game_completed', 'xp_earned', 'achievement_unlocked', 'free_hint_used', 'reward_hint_used', 'profile_updated']),
   schemaVersion: z.number().int().min(1).max(10).default(1),
   clientCreatedAt: z.string().datetime(),
-  payload: z.record(z.unknown()),
+  payload: z.record(z.string(), z.unknown()),
 });
 
 const syncBatchSchema = z.object({
@@ -84,8 +84,18 @@ const achievementPayloadSchema = z.object({
 });
 
 const freeHintClaimSchema = z.object({
-  entitlementDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  entitlementDate: z.iso.date(),
   usageEventId: z.string().uuid(),
+  gameId: z.string().uuid(),
+});
+
+const freeHintUsedPayloadSchema = z.object({
+  entitlementDate: z.iso.date(),
+  gameId: z.string().uuid(),
+});
+
+const rewardHintUsedPayloadSchema = z.object({
+  creditId: z.string().uuid(),
   gameId: z.string().uuid(),
 });
 
@@ -794,9 +804,8 @@ async function processSingleSyncEvent(
   }
 
   if (evt.eventType === 'free_hint_used') {
-    const date = typeof evt.payload['entitlementDate'] === 'string' ? evt.payload['entitlementDate'] : null;
-    const gameId = typeof evt.payload['gameId'] === 'string' ? evt.payload['gameId'] : null;
-    if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !gameId || !z.string().uuid().safeParse(gameId).success) {
+    const parsed = freeHintUsedPayloadSchema.safeParse(evt.payload);
+    if (!parsed.success) {
       return { status: 'rejected', rejectionCode: 'INVALID_FREE_HINT_PAYLOAD' };
     }
     const res = await store.ingestSyncEvent({
@@ -809,10 +818,29 @@ async function processSingleSyncEvent(
         clientCreatedAt: evt.clientCreatedAt,
       },
       nowIso,
-      freeHintDate: date,
-      freeHintGameId: gameId,
+      freeHintDate: parsed.data.entitlementDate,
+      freeHintGameId: parsed.data.gameId,
     });
     return { status: res.status, rejectionCode: res.rejectionCode };
+  }
+
+  if (evt.eventType === 'reward_hint_used') {
+    const parsed = rewardHintUsedPayloadSchema.safeParse(evt.payload);
+    if (!parsed.success) {
+      return { status: 'rejected', rejectionCode: 'INVALID_REWARD_HINT_PAYLOAD' };
+    }
+    // The direct consume call is best effort, so the synced event must spend the credit too.
+    // Safe to repeat: the credit remembers the event that consumed it.
+    const consumed = await store.consumeHintCredit({
+      playerId,
+      creditId: parsed.data.creditId,
+      usageEventId: evt.eventId,
+      gameId: parsed.data.gameId,
+      nowIso,
+    });
+    if (consumed.outcome === 'not_found' || consumed.outcome === 'already_consumed') {
+      return { status: 'rejected', rejectionCode: 'CREDIT_NOT_AVAILABLE' };
+    }
   }
 
   const res = await store.ingestSyncEvent({

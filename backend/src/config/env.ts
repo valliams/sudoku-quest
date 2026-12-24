@@ -97,8 +97,15 @@ function splitCsv(raw: string): string[] {
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const parsed = envSchema.parse(env);
 
-  if (parsed.NODE_ENV === 'production' && parsed.JWT_ACCESS_SECRET.includes('dev-only')) {
-    throw new Error('JWT_ACCESS_SECRET must be explicitly set to a strong secret in production.');
+  // The defaults and the .env.example placeholder are public, so they would let anyone sign tokens.
+  const secret = parsed.JWT_ACCESS_SECRET;
+  if (
+    (parsed.NODE_ENV === 'production' || parsed.NODE_ENV === 'staging') &&
+    (secret.length < 32 || secret.includes('dev-only') || secret.startsWith('replace-with'))
+  ) {
+    throw new Error(
+      `JWT_ACCESS_SECRET must be a random secret of at least 32 characters in ${parsed.NODE_ENV}. Generate one with: openssl rand -hex 32`,
+    );
   }
 
   return {
