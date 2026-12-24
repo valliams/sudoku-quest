@@ -1,13 +1,12 @@
 import React from 'react';
-import { ScrollView, StyleSheet, Text, useColorScheme, View } from 'react-native';
-import { ACHIEVEMENT_CATALOG } from '../src/domain/progression/achievements';
-import { useGameStore } from '../src/state/gameStore';
-import { resolveTheme } from '../src/shared/theme';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ACHIEVEMENT_CATALOG } from '../../src/domain/progression/achievements';
+import { useGameStore } from '../../src/state/gameStore';
+import { useAppTheme } from '../../src/shared/useAppTheme';
 
 export default function AchievementsScreen() {
-  const systemScheme = useColorScheme();
-  const { settings, unlockedAchievementIds } = useGameStore();
-  const theme = resolveTheme(settings.theme, systemScheme);
+  const unlockedAchievementIds = useGameStore((s) => s.unlockedAchievementIds);
+  const theme = useAppTheme();
   const unlockedSet = new Set(unlockedAchievementIds);
 
   return (
@@ -28,7 +27,6 @@ export default function AchievementsScreen() {
               {
                 backgroundColor: theme.surface,
                 borderColor: unlocked ? theme.success : theme.border,
-                opacity: unlocked ? 1 : 0.72,
               },
             ]}
           >

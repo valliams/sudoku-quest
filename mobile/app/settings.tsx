@@ -1,11 +1,15 @@
 import React from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, useColorScheme, View } from 'react-native';
+import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useShallow } from 'zustand/react/shallow';
 import { useGameStore } from '../src/state/gameStore';
-import { resolveTheme } from '../src/shared/theme';
+import type { ThemePalette } from '../src/shared/theme';
+import { useAppTheme } from '../src/shared/useAppTheme';
 import type { ThemePreference } from '../src/data/repositories/settingsRepository';
 
 export default function SettingsScreen() {
-  const systemScheme = useColorScheme();
+  const theme = useAppTheme();
+  const insets = useSafeAreaInsets();
   const {
     player,
     settings,
@@ -15,18 +19,39 @@ export default function SettingsScreen() {
     triggerSync,
     signOut,
     deleteCloudAccount,
-  } = useGameStore();
-  const theme = resolveTheme(settings.theme, systemScheme);
+  } = useGameStore(
+    useShallow((s) => ({
+      player: s.player,
+      settings: s.settings,
+      pendingSyncCount: s.pendingSyncCount,
+      updateSetting: s.updateSetting,
+      resetLocalData: s.resetLocalData,
+      triggerSync: s.triggerSync,
+      signOut: s.signOut,
+      deleteCloudAccount: s.deleteCloudAccount,
+    })),
+  );
+  const isLinked = player?.accountStatus === 'linked';
 
   const handleReset = () => {
     Alert.alert(
-      'Reset local data?',
-      'This deletes your local active game, history, and cached statistics on this device. Cloud-synced records are not removed.',
+      'Reset all progress?',
+      isLinked
+        ? 'This deletes the games, statistics and achievements on this device, including results that have not synced yet. Your cloud account is not affected.'
+        : 'This permanently deletes your games, statistics and achievements. It cannot be undone.',
       [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Reset', style: 'destructive', onPress: () => void resetLocalData() },
       ],
     );
+  };
+
+  const runAccountAction = async (action: () => Promise<void>) => {
+    try {
+      await action();
+    } catch {
+      Alert.alert('Something went wrong', 'Check your connection and try again.');
+    }
   };
 
   const handleDeleteAccount = () => {
@@ -35,7 +60,7 @@ export default function SettingsScreen() {
       'This revokes all sessions and requests deletion of your cloud account data. Local guest gameplay can still continue on this device.',
       [
         { text: 'Cancel', style: 'cancel' },
-        { text: 'Delete Account', style: 'destructive', onPress: () => void deleteCloudAccount() },
+        { text: 'Delete Account', style: 'destructive', onPress: () => void runAccountAction(deleteCloudAccount) },
       ],
     );
   };
@@ -43,7 +68,7 @@ export default function SettingsScreen() {
   return (
     <ScrollView
       style={{ backgroundColor: theme.background }}
-      contentContainerStyle={styles.content}
+      contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 20 }]}
     >
       <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
         <Text style={[styles.section, { color: theme.textMuted }]}>APPEARANCE</Text>
@@ -53,6 +78,8 @@ export default function SettingsScreen() {
             return (
               <Pressable
                 key={opt}
+                accessibilityRole="radio"
+                accessibilityState={{ checked: active }}
                 onPress={() => void updateSetting('theme', opt)}
                 style={[
                   styles.themeChip,
@@ -97,51 +124,75 @@ export default function SettingsScreen() {
           onChange={(v) => void updateSetting('hapticsEnabled', v)}
           theme={theme}
         />
-        <ToggleRow
-          label="Sound effects"
-          value={settings.soundEnabled}
-          onChange={(v) => void updateSetting('soundEnabled', v)}
-          theme={theme}
-        />
       </View>
 
-      <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-        <Text style={[styles.section, { color: theme.textMuted }]}>ACCOUNT & SYNC</Text>
-        <Text style={[styles.info, { color: theme.text }]}>
-          Status: {player?.accountStatus === 'linked' ? 'Signed in (Cloud Sync Active)' : 'Guest (Local Only)'}
-        </Text>
-        <Text style={[styles.subInfo, { color: theme.textSecondary }]}>
-          Pending sync events: {pendingSyncCount}
-        </Text>
-        {player?.accountStatus === 'linked' ? (
-          <>
-            <Pressable
-              onPress={() => void triggerSync()}
-              style={[styles.btn, { borderColor: theme.accent, backgroundColor: theme.accentSoft }]}
-            >
-              <Text style={{ color: theme.accent, fontWeight: '700' }}>Sync Now</Text>
-            </Pressable>
-            <Pressable onPress={() => void signOut()} style={[styles.btn, { borderColor: theme.border }]}>
-              <Text style={{ color: theme.text, fontWeight: '600' }}>Sign Out</Text>
-            </Pressable>
-            <Pressable onPress={handleDeleteAccount} style={[styles.btn, { borderColor: theme.danger }]}>
-              <Text style={{ color: theme.danger, fontWeight: '600' }}>Delete Cloud Account</Text>
-            </Pressable>
-          </>
-        ) : (
+      {isLinked ? (
+        <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+          <Text style={[styles.section, { color: theme.textMuted }]}>ACCOUNT</Text>
+          <Text style={[styles.info, { color: theme.text }]}>Signed in</Text>
           <Text style={[styles.subInfo, { color: theme.textSecondary }]}>
-            Optional Google and Apple sign-in is configured in development/store builds with your OAuth client IDs. You can always play offline as a guest.
+            {pendingSyncCount > 0
+              ? `${pendingSyncCount} updates waiting to sync`
+              : 'Your progress is backed up'}
           </Text>
-        )}
-      </View>
+          <ActionButton
+            label="Sync Now"
+            color={theme.accent}
+            borderColor={theme.accent}
+            onPress={() => void triggerSync()}
+          />
+          <ActionButton
+            label="Sign Out"
+            color={theme.text}
+            borderColor={theme.border}
+            onPress={() => void runAccountAction(signOut)}
+          />
+          <ActionButton
+            label="Delete Account"
+            color={theme.danger}
+            borderColor={theme.danger}
+            onPress={handleDeleteAccount}
+          />
+        </View>
+      ) : null}
 
       <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
         <Text style={[styles.section, { color: theme.textMuted }]}>DATA</Text>
-        <Pressable onPress={handleReset} style={[styles.btn, { borderColor: theme.danger }]}>
-          <Text style={{ color: theme.danger, fontWeight: '600' }}>Reset Local Data</Text>
-        </Pressable>
+        {isLinked ? null : (
+          <Text style={[styles.subInfo, { color: theme.textSecondary }]}>
+            Your progress is stored only on this device.
+          </Text>
+        )}
+        <ActionButton
+          label="Reset Progress"
+          color={theme.danger}
+          borderColor={theme.danger}
+          onPress={handleReset}
+        />
       </View>
     </ScrollView>
+  );
+}
+
+function ActionButton({
+  label,
+  color,
+  borderColor,
+  onPress,
+}: {
+  label: string;
+  color: string;
+  borderColor: string;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={onPress}
+      style={({ pressed }) => [styles.btn, { borderColor, opacity: pressed ? 0.6 : 1 }]}
+    >
+      <Text style={{ color, fontWeight: '600' }}>{label}</Text>
+    </Pressable>
   );
 }
 
@@ -154,12 +205,17 @@ function ToggleRow({
   label: string;
   value: boolean;
   onChange: (value: boolean) => void;
-  theme: ReturnType<typeof resolveTheme>;
+  theme: ThemePalette;
 }) {
   return (
     <View style={styles.toggleRow}>
-      <Text style={{ color: theme.text, fontSize: 15 }}>{label}</Text>
-      <Switch value={value} onValueChange={onChange} />
+      <Text style={{ color: theme.text, fontSize: 15, flexShrink: 1 }}>{label}</Text>
+      <Switch
+        accessibilityLabel={label}
+        value={value}
+        onValueChange={onChange}
+        trackColor={{ true: theme.accent }}
+      />
     </View>
   );
 }
@@ -173,5 +229,5 @@ const styles = StyleSheet.create({
   toggleRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 4 },
   info: { fontSize: 15, fontWeight: '600' },
   subInfo: { fontSize: 13, lineHeight: 19 },
-  btn: { borderWidth: 1, borderRadius: 10, paddingVertical: 11, alignItems: 'center' },
+  btn: { borderWidth: 1, borderRadius: 10, minHeight: 44, justifyContent: 'center', alignItems: 'center' },
 });

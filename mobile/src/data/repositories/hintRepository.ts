@@ -1,4 +1,4 @@
-import type { SqlDatabase } from '../sqlite/database';
+import type { SqlDatabase, SqlExecutor } from '../sqlite/database';
 import type { HintEntitlementSnapshot } from '../../domain/gameplay/types';
 
 export interface LocalRewardCredit {
@@ -27,6 +27,9 @@ interface RewardCreditRow {
   consumed_at: string | null;
   consumed_by_event_id: string | null;
 }
+
+/** Extra writes committed or rolled back together with the hint consumption. */
+export type AlongsideWrite = (tx: SqlExecutor) => Promise<void>;
 
 export class HintRepository {
   constructor(private readonly db: SqlDatabase) {}
@@ -95,7 +98,7 @@ export class HintRepository {
     gameId: string;
     entitlementDate: string;
     consumedAt: string;
-  }): Promise<{ recorded: boolean; alreadyUsed: boolean }> {
+  }, alongside?: AlongsideWrite): Promise<{ recorded: boolean; alreadyUsed: boolean }> {
     const { usageEventId, gameId, entitlementDate, consumedAt } = params;
 
     return this.db.withTransactionAsync(async (tx) => {
@@ -137,6 +140,7 @@ export class HintRepository {
         ],
       );
 
+      await alongside?.(tx);
       return { recorded: true, alreadyUsed: false };
     });
   }
@@ -178,7 +182,7 @@ export class HintRepository {
     usageEventId: string;
     gameId: string;
     consumedAt: string;
-  }): Promise<{ consumed: boolean; alreadyConsumedBySameEvent: boolean }> {
+  }, alongside?: AlongsideWrite): Promise<{ consumed: boolean; alreadyConsumedBySameEvent: boolean }> {
     const { creditId, usageEventId, gameId, consumedAt } = params;
 
     return this.db.withTransactionAsync(async (tx) => {
@@ -222,6 +226,7 @@ export class HintRepository {
         ],
       );
 
+      await alongside?.(tx);
       return { consumed: true, alreadyConsumedBySameEvent: false };
     });
   }

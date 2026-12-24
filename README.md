@@ -15,8 +15,9 @@ Offline-first, minimal Android & iOS Sudoku game with optional Google/Apple sign
 - **Offline-first gameplay** — Active games, moves, notes, undo/redo, strict 3-life rule, and completed history live in SQLite. Zero backend dependency for normal play.
 - **Daily free hint policy** — Canonical `UTC` calendar day (`entitlementDate: YYYY-MM-DD`, `nextResetAt: next UTC midnight`). Signed-in users use backend-authoritative entitlement with bounded-validity local cache (`4h` default). Guests use a best-effort local ledger (documented limitation across reinstalls/devices).
 - **Rewarded ad hints** — Only AdMob rewarded video at the hint gate (no banners/interstitials, no paid hints/IAP). Client SDK earned callback is **UX-only**; credits are granted exclusively after cryptographic SSV verification.
-- **Hint behavior** — Explains one logical next step (Naked Single, Hidden Single, Naked Pair, Pointing Pair/Triple, or Solution Cell fallback) and lets the player apply it. Consumed only when actually applied.
+- **Hint behavior** — Explains one logical next step (Naked Single, Hidden Single, Naked Pair, Pointing Pair/Triple, or Solution Cell fallback) and places its digit. The explanation (which contains the answer) is shown once the hint is applied. Board and hint usage are saved in one transaction, so a hint is only consumed when actually applied.
 - **Strict three lives** — 3 incorrect committed digits end the run as `failed`. Undo never restores lost lives or reverses mistakes.
+- **Game slots** — One regular game and one daily challenge can be in progress at once. Starting a new game in a slot records the replaced one as `abandoned` if it was played. A solved daily cannot be replayed for more XP; a failed one can be retried.
 - **Auto note-cleaning** — Enabled by default (toggleable in Settings).
 - **XP & streak rules** — Easy 50 / Medium 100 / Hard 175 / Expert 275 / Master 400 base XP, plus bonuses for flawless/hint-free runs and daily challenges. Streak increments with at least one completed puzzle per UTC day.
 
@@ -41,6 +42,15 @@ npm --prefix backend run migrate
 # Mobile dev
 npm run start:mobile
 ```
+
+## Mobile release status
+
+The mobile app (Expo SDK 58) ships as a **guest-only, fully offline** game. These features exist on the backend and in the service layer but have no mobile integration yet, so the app does not offer them:
+
+- **Google/Apple sign-in and cloud sync** — needs OAuth client IDs, a native sign-in flow, and `EXPO_PUBLIC_API_BASE_URL`. Without that variable, store builds make no network requests.
+- **Rewarded-ad hints** — needs an AdMob SDK adapter implementing `RewardedAdAdapter` with `isAvailable = true`.
+
+`mobile/android` and `mobile/ios` are generated. After changing the Expo SDK or `app.json`, run `npx expo prebuild --clean` in `mobile/`.
 
 ## Security & Production Checklist
 

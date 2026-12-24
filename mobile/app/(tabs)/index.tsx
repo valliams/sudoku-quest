@@ -1,104 +1,141 @@
-import React, { useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Image,
   Modal,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
-  useColorScheme,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
-import { DIFFICULTIES, type Difficulty } from '../src/domain/sudoku/types';
+import { Redirect, useFocusEffect, useRouter } from 'expo-router';
+import { useShallow } from 'zustand/react/shallow';
+import { DIFFICULTIES, type Difficulty } from '../../src/domain/sudoku/types';
 import {
   BASE_XP_BY_DIFFICULTY,
   computeLevelProgress,
   DAILY_CHALLENGE_BONUS_XP,
-} from '../src/domain/progression/xp';
-import { ACHIEVEMENT_CATALOG } from '../src/domain/progression/achievements';
-import { useGameStore } from '../src/state/gameStore';
-import { resolveTheme } from '../src/shared/theme';
-import { formatDuration } from '../src/shared/utils';
+} from '../../src/domain/progression/xp';
+import { ACHIEVEMENT_CATALOG } from '../../src/domain/progression/achievements';
+import { utcDateString } from '../../src/domain/gameplay/hintMachine';
+import { getDailyStatus, useGameStore } from '../../src/state/gameStore';
+import { DIFFICULTY_LABELS } from '../../src/shared/difficulty';
+import { useAppTheme } from '../../src/shared/useAppTheme';
+import { formatDayLabel, formatDuration } from '../../src/shared/utils';
 
-const DIFFICULTY_META: Record<
-  Difficulty,
-  { emoji: string; label: string; color: string; desc: string }
-> = {
-  easy: { emoji: '🌱', label: 'Easy', color: '#16A34A', desc: 'Relaxed warm-up' },
-  medium: { emoji: '⚡', label: 'Medium', color: '#2563EB', desc: 'Balanced classic' },
-  hard: { emoji: '🔥', label: 'Hard', color: '#EA580C', desc: 'Sharp deduction' },
-  expert: { emoji: '💎', label: 'Expert', color: '#7C3AED', desc: 'Deep logic test' },
-  master: { emoji: '👑', label: 'Master', color: '#E11D48', desc: 'Peak challenge' },
+const DIFFICULTY_META: Record<Difficulty, { emoji: string; desc: string }> = {
+  easy: { emoji: '🌱', desc: 'Relaxed warm-up' },
+  medium: { emoji: '⚡', desc: 'Balanced classic' },
+  hard: { emoji: '🔥', desc: 'Sharp deduction' },
+  expert: { emoji: '💎', desc: 'Deep logic test' },
+  master: { emoji: '👑', desc: 'Peak challenge' },
 };
 
-function formatTodayLabel(): string {
-  try {
-    return new Date().toLocaleDateString('en-US', { month: 'long', day: 'numeric' });
-  } catch {
-    return new Date().toISOString().slice(0, 10);
-  }
-}
+const DAILY_LABEL = { new: 'Play', in_progress: 'Resume', completed: 'Solved ✓' } as const;
 
 export default function HomeScreen() {
   const router = useRouter();
-  const systemScheme = useColorScheme();
+  const theme = useAppTheme();
   const {
     initialized,
     loading,
     lastError,
-    player,
-    settings,
-    activeGame,
+    onboarded,
+    inProgressGames,
+    completedGames,
     statistics,
     unlockedAchievementIds,
     hintGate,
     bootstrap,
+    refresh,
     startNewGame,
     startDailyChallenge,
-    resumeLatestGame,
-  } = useGameStore();
-  const theme = resolveTheme(settings.theme, systemScheme);
+    openGame,
+  } = useGameStore(
+    useShallow((s) => ({
+      initialized: s.initialized,
+      loading: s.loading,
+      lastError: s.lastError,
+      onboarded: s.settings.onboardingCompleted,
+      inProgressGames: s.inProgressGames,
+      completedGames: s.completedGames,
+      statistics: s.statistics,
+      unlockedAchievementIds: s.unlockedAchievementIds,
+      hintGate: s.hintGate,
+      bootstrap: s.bootstrap,
+      refresh: s.refresh,
+      startNewGame: s.startNewGame,
+      startDailyChallenge: s.startDailyChallenge,
+      openGame: s.openGame,
+    })),
+  );
   const isDark = theme.mode === 'dark';
   const [pickerVisible, setPickerVisible] = useState(false);
+
+  useFocusEffect(
+    useCallback(() => {
+      void refresh();
+    }, [refresh]),
+  );
 
   const levelInfo = computeLevelProgress(statistics.totalXp);
   const xpRemaining = Math.max(0, levelInfo.nextLevelXp - levelInfo.currentLevelXp);
   const progressPct = Math.round(levelInfo.progressRatio * 100);
-  const canResume = activeGame && (activeGame.status === 'active' || activeGame.status === 'paused');
 
-  const handleSelectDifficulty = async (difficulty: Difficulty) => {
-    setPickerVisible(false);
-    await startNewGame(difficulty);
-    router.push('/game');
-  };
+  const today = utcDateString();
+  const dailyStatus = getDailyStatus(inProgressGames, completedGames, today);
+  // The daily card resumes the daily challenge, so "Continue" prefers the regular game.
+  const regularGame = inProgressGames.find((g) => !g.isDailyChallenge);
+  const resumable = regularGame ?? inProgressGames[0];
 
-  const handleContinue = async () => {
-    const ok = await resumeLatestGame();
-    if (ok) router.push('/game');
-  };
-
-  const handleDaily = async () => {
-    setPickerVisible(false);
-    await startDailyChallenge();
-    router.push('/game');
-  };
-
-  const handleRestartCurrent = async () => {
-    if (!activeGame) return;
-    setPickerVisible(false);
-    if (activeGame.isDailyChallenge) {
-      await startDailyChallenge();
-    } else {
-      await startNewGame(activeGame.difficulty);
+  const play = async (start: () => Promise<boolean>) => {
+    if (await start()) router.push('/game');
+    else {
+      const error = useGameStore.getState().lastError;
+      if (error) Alert.alert('Could not start the puzzle', error);
     }
-    router.push('/game');
+  };
+
+  const continueGame = (id: string) => {
+    if (openGame(id)) router.push('/game');
+  };
+
+  const handleSelectDifficulty = (difficulty: Difficulty) => {
+    setPickerVisible(false);
+    if (loading) return;
+    if (!regularGame) {
+      void play(() => startNewGame(difficulty));
+      return;
+    }
+    Alert.alert(
+      'Start a new game?',
+      `Your unfinished ${DIFFICULTY_LABELS[regularGame.difficulty]} game will be ended.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Continue Current Game', onPress: () => continueGame(regularGame.id) },
+        {
+          text: 'Start New Game',
+          style: 'destructive',
+          onPress: () => void play(() => startNewGame(difficulty)),
+        },
+      ],
+    );
+  };
+
+  const handleDaily = () => {
+    if (loading) return;
+    if (dailyStatus === 'completed') {
+      Alert.alert('Daily challenge solved', 'Nice work! A new challenge arrives at 00:00 UTC.');
+      return;
+    }
+    void play(startDailyChallenge);
   };
 
   if (!initialized) {
-    if (!loading && lastError) {
+    if (lastError && !loading) {
       return (
         <SafeAreaView style={[styles.center, { backgroundColor: theme.background, padding: 28, gap: 14 }]}>
           <Text style={styles.errorEmoji}>⚠️</Text>
@@ -106,6 +143,7 @@ export default function HomeScreen() {
           <Text style={[styles.errorSub, { color: theme.textSecondary }]}>{lastError}</Text>
           <Pressable
             onPress={() => void bootstrap()}
+            accessibilityRole="button"
             style={({ pressed }) => [
               styles.continueBtn,
               { backgroundColor: theme.accent, paddingHorizontal: 36, opacity: pressed ? 0.88 : 1 },
@@ -119,7 +157,7 @@ export default function HomeScreen() {
     return (
       <SafeAreaView style={[styles.center, { backgroundColor: theme.background, gap: 16 }]}>
         <Image
-          source={require('../assets/logo.png')}
+          source={require('../../assets/logo.png')}
           style={styles.loadingLogo}
           resizeMode="contain"
           accessibilityLabel="Sudoku Quest logo"
@@ -129,15 +167,18 @@ export default function HomeScreen() {
     );
   }
 
-  const todayLabel = formatTodayLabel();
+  if (!onboarded) return <Redirect href="/onboarding" />;
 
   return (
-    <SafeAreaView style={[styles.safe, { backgroundColor: theme.background }]}>
+    <SafeAreaView
+      edges={['top', 'left', 'right']}
+      style={[styles.safe, { backgroundColor: theme.background }]}
+    >
       {/* Top Header */}
       <View style={styles.header}>
         <View style={styles.brandRow}>
           <Image
-            source={require('../assets/logo.png')}
+            source={require('../../assets/logo.png')}
             style={styles.headerLogo}
             resizeMode="contain"
             accessibilityLabel="Sudoku Quest logo"
@@ -145,7 +186,8 @@ export default function HomeScreen() {
           <Text style={[styles.brand, { color: theme.text }]}>Sudoku Quest</Text>
         </View>
         <Pressable
-          onPress={() => router.push('/statistics')}
+          onPress={() => router.navigate('/statistics')}
+          accessibilityRole="button"
           accessibilityLabel={`Current streak ${statistics.currentStreak} days`}
           style={({ pressed }) => [styles.streakBadge, { opacity: pressed ? 0.7 : 1 }]}
         >
@@ -157,7 +199,11 @@ export default function HomeScreen() {
       </View>
 
       {/* Full-Height Balanced Canvas */}
-      <View style={styles.body}>
+      <ScrollView
+        contentContainerStyle={styles.body}
+        showsVerticalScrollIndicator={false}
+        alwaysBounceVertical={false}
+      >
         {/* Featured Horizontal Challenge Cards */}
         <View style={styles.carouselWrap}>
           <ScrollView
@@ -170,6 +216,8 @@ export default function HomeScreen() {
             {/* Card 1: Daily Challenge */}
             <Pressable
               onPress={handleDaily}
+              accessibilityRole="button"
+              accessibilityLabel={`Daily challenge, ${formatDayLabel(today)}, ${DAILY_LABEL[dailyStatus]}`}
               style={({ pressed }) => [
                 styles.heroCard,
                 {
@@ -184,17 +232,21 @@ export default function HomeScreen() {
                   <Text style={styles.cardTimeText}>+{DAILY_CHALLENGE_BONUS_XP} XP</Text>
                 </View>
               </View>
-              <Text style={styles.cardHeroEmoji}>📅</Text>
+              <Text style={styles.cardHeroEmoji}>🧩</Text>
               <Text style={styles.cardKicker}>DAILY CHALLENGE</Text>
-              <Text style={styles.cardTitle}>{todayLabel}</Text>
+              <Text style={styles.cardTitle}>{formatDayLabel(today)}</Text>
               <View style={styles.cardPlayPill}>
-                <Text style={[styles.cardPlayText, { color: '#2563EB' }]}>Play</Text>
+                <Text style={[styles.cardPlayText, { color: '#2563EB' }]}>
+                  {DAILY_LABEL[dailyStatus]}
+                </Text>
               </View>
             </Pressable>
 
             {/* Card 2: Quick Quest */}
             <Pressable
-              onPress={() => void handleSelectDifficulty('medium')}
+              onPress={() => handleSelectDifficulty('medium')}
+              accessibilityRole="button"
+              accessibilityLabel="Quick quest, Medium, play"
               style={({ pressed }) => [
                 styles.heroCard,
                 {
@@ -219,7 +271,9 @@ export default function HomeScreen() {
 
             {/* Card 3: Master Quest */}
             <Pressable
-              onPress={() => void handleSelectDifficulty('master')}
+              onPress={() => handleSelectDifficulty('master')}
+              accessibilityRole="button"
+              accessibilityLabel="Master quest, play"
               style={({ pressed }) => [
                 styles.heroCard,
                 {
@@ -247,7 +301,7 @@ export default function HomeScreen() {
         {/* Airy Centerpiece Hero Stats */}
         <View style={styles.heroCenter}>
           <Text style={[styles.heroEyebrow, { color: theme.textSecondary }]}>
-            Level {levelInfo.level} · {player?.accountStatus === 'linked' ? 'Cloud Synced' : 'Offline Ready'}
+            Level {levelInfo.level}
           </Text>
           <View style={styles.heroScoreRow}>
             <Text style={styles.heroTrophy}>🏆</Text>
@@ -281,7 +335,11 @@ export default function HomeScreen() {
             </View>
             <View style={[styles.microPill, { backgroundColor: theme.surface, borderColor: theme.border }]}>
               <Text style={[styles.microPillText, { color: theme.textSecondary }]}>
-                💡 {hintGate.status === 'free_available' ? '1 Free Hint' : `${hintGate.availableCredits} Credits`}
+                💡 {hintGate.status === 'free_available'
+                  ? '1 Free Hint'
+                  : hintGate.availableCredits > 0
+                    ? `${hintGate.availableCredits} Hints`
+                    : 'Hint used today'}
               </Text>
             </View>
             <View style={[styles.microPill, { backgroundColor: theme.surface, borderColor: theme.border }]}>
@@ -294,9 +352,10 @@ export default function HomeScreen() {
 
         {/* Bottom Primary Action Dock */}
         <View style={styles.actionDock}>
-          {canResume ? (
+          {resumable ? (
             <Pressable
-              onPress={handleContinue}
+              onPress={() => continueGame(resumable.id)}
+              accessibilityRole="button"
               style={({ pressed }) => [
                 styles.continueBtn,
                 {
@@ -307,11 +366,8 @@ export default function HomeScreen() {
             >
               <Text style={styles.continueTitle}>Continue Game</Text>
               <Text style={styles.continueSub}>
-                ⏱ {formatDuration(activeGame.elapsedSeconds)} ·{' '}
-                {activeGame.isDailyChallenge
-                  ? 'Daily'
-                  : DIFFICULTY_META[activeGame.difficulty].label}{' '}
-                · {activeGame.livesRemaining} ❤️
+                {resumable.isDailyChallenge ? 'Daily' : DIFFICULTY_LABELS[resumable.difficulty]} ·{' '}
+                {formatDuration(resumable.elapsedSeconds)} · {resumable.livesRemaining} ❤️
               </Text>
             </Pressable>
           ) : null}
@@ -320,6 +376,7 @@ export default function HomeScreen() {
             <Pressable
               onPress={() => setPickerVisible(true)}
               disabled={loading}
+              accessibilityRole="button"
               style={({ pressed }) => [
                 styles.newGameBtn,
                 {
@@ -334,40 +391,9 @@ export default function HomeScreen() {
                 {loading ? 'Generating Puzzle…' : 'New Game'}
               </Text>
             </Pressable>
-            <View style={[styles.streakBonusBubble, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-              <Text style={[styles.streakBonusText, { color: theme.warning }]}>🔥 +1</Text>
-            </View>
           </View>
         </View>
-      </View>
-
-      {/* Anchored Bottom Navigation Bar */}
-      <View
-        style={[
-          styles.tabBar,
-          { backgroundColor: theme.surface, borderTopColor: theme.border },
-        ]}
-      >
-        <TabItem icon="🏠" label="Main" active color={theme.accent} onPress={() => {}} />
-        <TabItem
-          icon="📊"
-          label="Stats"
-          color={theme.textMuted}
-          onPress={() => router.push('/statistics')}
-        />
-        <TabItem
-          icon="🏅"
-          label="Badges"
-          color={theme.textMuted}
-          onPress={() => router.push('/achievements')}
-        />
-        <TabItem
-          icon="👤"
-          label="Me"
-          color={theme.textMuted}
-          onPress={() => router.replace('/me')}
-        />
-      </View>
+      </ScrollView>
 
       {/* Sleek Bottom-Sheet Difficulty Picker */}
       <Modal
@@ -376,13 +402,20 @@ export default function HomeScreen() {
         animationType="slide"
         onRequestClose={() => setPickerVisible(false)}
       >
-        <Pressable style={styles.sheetBackdrop} onPress={() => setPickerVisible(false)}>
+        <View style={styles.sheetBackdrop}>
+          {/* Siblings, not nested: a pressable wrapper would hide the rows from screen readers. */}
           <Pressable
+            style={StyleSheet.absoluteFill}
+            accessibilityRole="button"
+            accessibilityLabel="Close"
+            onPress={() => setPickerVisible(false)}
+          />
+          <View
+            accessibilityViewIsModal
             style={[
               styles.sheetCard,
               { backgroundColor: theme.surface },
             ]}
-            onPress={() => {}}
           >
             <View style={[styles.sheetHandle, { backgroundColor: theme.border }]} />
             <Text style={[styles.sheetTitle, { color: theme.text }]}>Choose Difficulty</Text>
@@ -393,7 +426,9 @@ export default function HomeScreen() {
                 return (
                   <Pressable
                     key={d}
-                    onPress={() => void handleSelectDifficulty(d)}
+                    onPress={() => handleSelectDifficulty(d)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${DIFFICULTY_LABELS[d]}, ${DIFFICULTY_META[d].desc}, ${BASE_XP_BY_DIFFICULTY[d]} XP`}
                     style={({ pressed }) => [
                       styles.sheetRow,
                       {
@@ -406,37 +441,19 @@ export default function HomeScreen() {
                       <Text style={styles.sheetEmoji}>{meta.emoji}</Text>
                       <View>
                         <Text style={[styles.sheetRowTitle, { color: theme.accent }]}>
-                          {meta.label}
+                          {DIFFICULTY_LABELS[d]}
                         </Text>
                         <Text style={[styles.sheetRowSub, { color: theme.textMuted }]}>
                           {meta.desc}
                         </Text>
                       </View>
                     </View>
-                    <Text style={[styles.sheetXp, { color: meta.color }]}>
+                    <Text style={[styles.sheetXp, { color: theme.textSecondary }]}>
                       +{BASE_XP_BY_DIFFICULTY[d]} XP
                     </Text>
                   </Pressable>
                 );
               })}
-
-              {canResume ? (
-                <Pressable
-                  onPress={() => void handleRestartCurrent()}
-                  style={({ pressed }) => [
-                    styles.sheetRow,
-                    {
-                      borderBottomWidth: 0,
-                      backgroundColor: pressed ? theme.background : 'transparent',
-                    },
-                  ]}
-                >
-                  <View style={styles.sheetRowLeft}>
-                    <Text style={styles.sheetEmoji}>🔄</Text>
-                    <Text style={[styles.sheetRowTitle, { color: theme.danger }]}>Restart Current</Text>
-                  </View>
-                </Pressable>
-              ) : null}
             </View>
 
             <Pressable
@@ -444,42 +461,17 @@ export default function HomeScreen() {
                 setPickerVisible(false);
                 router.push('/onboarding');
               }}
+              accessibilityRole="button"
               style={styles.sheetHelpLink}
             >
               <Text style={[styles.sheetHelpText, { color: theme.textSecondary }]}>
                 How to play
               </Text>
             </Pressable>
-          </Pressable>
-        </Pressable>
+          </View>
+        </View>
       </Modal>
     </SafeAreaView>
-  );
-}
-
-function TabItem({
-  icon,
-  label,
-  active,
-  color,
-  onPress,
-}: {
-  icon: string;
-  label: string;
-  active?: boolean;
-  color: string;
-  onPress: () => void;
-}) {
-  return (
-    <Pressable
-      onPress={onPress}
-      accessibilityRole="tab"
-      accessibilityState={{ selected: Boolean(active) }}
-      style={({ pressed }) => [styles.tabItem, { opacity: pressed ? 0.65 : 1 }]}
-    >
-      <Text style={[styles.tabIcon, { opacity: active ? 1 : 0.6 }]}>{icon}</Text>
-      <Text style={[styles.tabLabel, { color, fontWeight: active ? '700' : '500' }]}>{label}</Text>
-    </Pressable>
   );
 }
 
@@ -522,7 +514,8 @@ const styles = StyleSheet.create({
   streakFlame: { fontSize: 20 },
   streakNum: { fontSize: 18, fontWeight: '800', fontVariant: ['tabular-nums'] },
   body: {
-    flex: 1,
+    flexGrow: 1,
+    gap: 24,
     justifyContent: 'space-between',
     paddingTop: 10,
     paddingBottom: 22,
@@ -711,40 +704,6 @@ const styles = StyleSheet.create({
   newGameText: {
     fontSize: 18,
     fontWeight: '700',
-  },
-  streakBonusBubble: {
-    position: 'absolute',
-    right: 12,
-    top: -11,
-    borderRadius: 999,
-    borderWidth: 1,
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    elevation: 3,
-  },
-  streakBonusText: {
-    fontSize: 12,
-    fontWeight: '800',
-  },
-  tabBar: {
-    height: 62,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-around',
-    paddingBottom: 4,
-  },
-  tabItem: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 2,
-  },
-  tabIcon: {
-    fontSize: 20,
-  },
-  tabLabel: {
-    fontSize: 11,
   },
   sheetBackdrop: {
     flex: 1,

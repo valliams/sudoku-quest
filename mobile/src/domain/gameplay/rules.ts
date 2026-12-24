@@ -6,9 +6,17 @@ import {
   isSolvedGrid,
 } from '../sudoku/grid';
 import { findNextHint } from '../sudoku/techniques';
-import { CELL_COUNT, type Digit, type GeneratedPuzzle, type HintStep } from '../sudoku/types';
+import {
+  CELL_COUNT,
+  type Digit,
+  type GeneratedPuzzle,
+  type Grid,
+  type HintStep,
+  type NotesGrid,
+} from '../sudoku/types';
 import {
   type ActiveGameState,
+  type CellChange,
   type GameSettingsFlags,
   type HintApplicationResult,
   MAX_LIVES,
@@ -51,6 +59,41 @@ export function createGameSession(options: CreateGameOptions): ActiveGameState {
   };
 }
 
+function diffCells(
+  state: ActiveGameState,
+  nextBoard: Grid,
+  nextNotes: NotesGrid,
+): CellChange[] {
+  const changes: CellChange[] = [];
+  for (let i = 0; i < CELL_COUNT; i++) {
+    const beforeNotes = state.notes[i]!;
+    const afterNotes = nextNotes[i]!;
+    const sameNotes =
+      beforeNotes.length === afterNotes.length && beforeNotes.every((d, n) => d === afterNotes[n]);
+    if (state.board[i] === nextBoard[i] && sameNotes) continue;
+    changes.push({
+      index: i,
+      before: { value: state.board[i]!, notes: beforeNotes.slice() },
+      after: { value: nextBoard[i]!, notes: afterNotes.slice() },
+    });
+  }
+  return changes;
+}
+
+function applyChanges(
+  state: ActiveGameState,
+  entry: UndoEntry,
+  side: 'before' | 'after',
+): { board: Grid; notes: NotesGrid } {
+  const board = cloneGrid(state.board);
+  const notes = cloneNotes(state.notes);
+  for (const change of entry.changes) {
+    board[change.index] = change[side].value;
+    notes[change.index] = change[side].notes.slice();
+  }
+  return { board, notes };
+}
+
 export function isCellEditable(state: ActiveGameState, index: number): boolean {
   if (state.status !== 'active') return false;
   if (index < 0 || index >= CELL_COUNT) return false;
@@ -80,8 +123,6 @@ export function commitDigit(
     return { state, changed: false, isMistake: false, outcome: null };
   }
 
-  const beforeBoard = cloneGrid(state.board);
-  const beforeNotes = cloneNotes(state.notes);
 
   const nextBoard = cloneGrid(state.board);
   nextBoard[index] = digit;
@@ -112,10 +153,8 @@ export function commitDigit(
   }
 
   const entry: UndoEntry = {
-    before: { board: beforeBoard, notes: beforeNotes },
-    after: { board: cloneGrid(nextBoard), notes: cloneNotes(nextNotes) },
+    changes: diffCells(state, nextBoard, nextNotes),
     wasMistake: isMistake,
-    wasHint: false,
   };
 
   return {
@@ -149,7 +188,6 @@ export function toggleNote(
     return { state, changed: false, isMistake: false, outcome: null, reason: 'Clear cell before adding notes.' };
   }
 
-  const beforeNotes = cloneNotes(state.notes);
   const nextNotes = cloneNotes(state.notes);
   const existing = nextNotes[index]!;
   const updated = existing.includes(digit)
@@ -158,10 +196,8 @@ export function toggleNote(
   nextNotes[index] = updated;
 
   const entry: UndoEntry = {
-    before: { board: cloneGrid(state.board), notes: beforeNotes },
-    after: { board: cloneGrid(state.board), notes: cloneNotes(nextNotes) },
+    changes: diffCells(state, state.board, nextNotes),
     wasMistake: false,
-    wasHint: false,
   };
 
   return {
@@ -189,8 +225,6 @@ export function eraseCell(state: ActiveGameState, index: number, nowIso: string)
     return { state, changed: false, isMistake: false, outcome: null };
   }
 
-  const beforeBoard = cloneGrid(state.board);
-  const beforeNotes = cloneNotes(state.notes);
   const nextBoard = cloneGrid(state.board);
   const nextNotes = cloneNotes(state.notes);
 
@@ -201,10 +235,8 @@ export function eraseCell(state: ActiveGameState, index: number, nowIso: string)
   }
 
   const entry: UndoEntry = {
-    before: { board: beforeBoard, notes: beforeNotes },
-    after: { board: cloneGrid(nextBoard), notes: cloneNotes(nextNotes) },
+    changes: diffCells(state, nextBoard, nextNotes),
     wasMistake: false,
-    wasHint: false,
   };
 
   return {
@@ -223,7 +255,7 @@ export function eraseCell(state: ActiveGameState, index: number, nowIso: string)
 }
 
 /**
- * Undo strictly restores board/notes for the previous non-hint entry.
+ * Undo strictly restores board/notes for the previous entry (applying a hint clears the stack).
  * CRITICAL INVARIANT: mistakes and livesRemaining are NEVER reversed by undo!
  */
 export function undoMove(state: ActiveGameState, nowIso: string): ActiveGameState {
@@ -234,15 +266,9 @@ export function undoMove(state: ActiveGameState, nowIso: string): ActiveGameStat
   const nextUndo = state.undoStack.slice();
   const entry = nextUndo.pop()!;
 
-  if (entry.wasHint) {
-    // Hinted cells are permanently applied; skip popping them.
-    return state;
-  }
-
   return {
     ...state,
-    board: cloneGrid(entry.before.board),
-    notes: cloneNotes(entry.before.notes),
+    ...applyChanges(state, entry, 'before'),
     // Explicitly preserve mistakes and livesRemaining!
     mistakes: state.mistakes,
     livesRemaining: state.livesRemaining,
@@ -262,8 +288,7 @@ export function redoMove(state: ActiveGameState, nowIso: string): ActiveGameStat
 
   return {
     ...state,
-    board: cloneGrid(entry.after.board),
-    notes: cloneNotes(entry.after.notes),
+    ...applyChanges(state, entry, 'after'),
     mistakes: state.mistakes,
     livesRemaining: state.livesRemaining,
     updatedAt: nowIso,
@@ -325,6 +350,16 @@ export function applyHintToGame(
     hint,
     outcome,
   };
+}
+
+/** True once the player has done anything worth recording (used to skip empty abandoned runs). */
+export function hasPlayerProgress(state: ActiveGameState): boolean {
+  return (
+    state.mistakes > 0 ||
+    state.hintsUsed > 0 ||
+    state.board.some((value, i) => value !== state.puzzle[i]) ||
+    state.notes.some((cell) => cell.length > 0)
+  );
 }
 
 export function pauseGame(state: ActiveGameState, nowIso: string): ActiveGameState {

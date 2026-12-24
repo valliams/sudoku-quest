@@ -1,4 +1,4 @@
-import type { HintRepository } from '../../data/repositories/hintRepository';
+import type { AlongsideWrite, HintRepository } from '../../data/repositories/hintRepository';
 import type { ApiClient } from '../api/apiClient';
 import type { RewardedAdAdapter } from '../ads/rewardedAdAdapter';
 import {
@@ -19,6 +19,11 @@ export class EntitlementService {
     private readonly isAuthenticated: () => Promise<boolean>,
     private readonly nowFn: () => Date = () => new Date(),
   ) {}
+
+  /** Rewarded hints need both an ad SDK and a signed-in account to verify the reward against. */
+  async canOfferRewardedAd(): Promise<boolean> {
+    return this.adAdapter.isAvailable && (await this.isAuthenticated());
+  }
 
   /**
    * Computes current hint availability.
@@ -116,7 +121,11 @@ export class EntitlementService {
    * Consumes the daily free hint locally (and online if signed in & reachable).
    * Called strictly when a hint is actually applied to the board.
    */
-  async consumeDailyFreeHint(gameId: string, entitlementDate: string): Promise<{ ok: boolean; error?: string }> {
+  async consumeDailyFreeHint(
+    gameId: string,
+    entitlementDate: string,
+    alongside?: AlongsideWrite,
+  ): Promise<{ ok: boolean; error?: string }> {
     const nowIso = this.nowFn().toISOString();
     const usageEventId = generateUuid();
 
@@ -125,21 +134,14 @@ export class EntitlementService {
       gameId,
       entitlementDate,
       consumedAt: nowIso,
-    });
+    }, alongside);
 
     if (localRes.alreadyUsed) {
       return { ok: false, error: 'Daily free hint has already been used today.' };
     }
 
     // Best-effort immediate server claim when authenticated; outbox handles offline retry.
-    const authed = await this.isAuthenticated();
-    if (authed) {
-      try {
-        await this.apiClient.claimFreeHint({ entitlementDate, usageEventId, gameId });
-      } catch {
-        // Queued in sync_outbox for reconciliation.
-      }
-    }
+    void this.notifyServer(() => this.apiClient.claimFreeHint({ entitlementDate, usageEventId, gameId }));
 
     return { ok: true };
   }
@@ -147,7 +149,11 @@ export class EntitlementService {
   /**
    * Consumes a single server-verified reward credit when applying a hint.
    */
-  async consumeVerifiedRewardCredit(gameId: string, creditId: string): Promise<{ ok: boolean; error?: string }> {
+  async consumeVerifiedRewardCredit(
+    gameId: string,
+    creditId: string,
+    alongside?: AlongsideWrite,
+  ): Promise<{ ok: boolean; error?: string }> {
     const nowIso = this.nowFn().toISOString();
     const usageEventId = generateUuid();
 
@@ -156,22 +162,24 @@ export class EntitlementService {
       usageEventId,
       gameId,
       consumedAt: nowIso,
-    });
+    }, alongside);
 
     if (!localRes.consumed) {
       return { ok: false, error: 'Reward hint credit is no longer available.' };
     }
 
-    const authed = await this.isAuthenticated();
-    if (authed) {
-      try {
-        await this.apiClient.consumeRewardCredit(creditId, { usageEventId, gameId });
-      } catch {
-        // Queued in outbox for reconciliation.
-      }
-    }
+    void this.notifyServer(() => this.apiClient.consumeRewardCredit(creditId, { usageEventId, gameId }));
 
     return { ok: true };
+  }
+
+  /** Best effort and never awaited by gameplay; the sync outbox carries the same event. */
+  private async notifyServer(send: () => Promise<unknown>): Promise<void> {
+    try {
+      if (await this.isAuthenticated()) await send();
+    } catch {
+      // The outbox retries.
+    }
   }
 
   /**

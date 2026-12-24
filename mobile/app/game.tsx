@@ -1,72 +1,148 @@
-import React, { useEffect } from 'react';
-import { Modal, Pressable, StyleSheet, Text, useColorScheme, View } from 'react-native';
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  AppState,
+  Modal,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+  type LayoutChangeEvent,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { useIsFocused, useRouter } from 'expo-router';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Haptics from 'expo-haptics';
+import { useShallow } from 'zustand/react/shallow';
 import { SudokuBoard } from '../src/features/game/SudokuBoard';
 import { NumberPad } from '../src/features/game/NumberPad';
 import { HintModal } from '../src/features/hints/HintModal';
 import { MAX_LIVES } from '../src/domain/gameplay/types';
+import { ACHIEVEMENT_CATALOG } from '../src/domain/progression/achievements';
 import { calculateGameXp } from '../src/domain/progression/xp';
-import type { Difficulty } from '../src/domain/sudoku/types';
+import type { Digit } from '../src/domain/sudoku/types';
 import { useGameStore } from '../src/state/gameStore';
-import { resolveTheme } from '../src/shared/theme';
+import { DIFFICULTY_LABELS } from '../src/shared/difficulty';
+import { useAppTheme } from '../src/shared/useAppTheme';
 import { formatDuration } from '../src/shared/utils';
 
-const DIFF_LABELS: Record<Difficulty, string> = {
-  easy: 'Easy',
-  medium: 'Medium',
-  hard: 'Hard',
-  expert: 'Expert',
-  master: 'Master',
+const MAX_BOARD_SIZE = 560;
+
+// Actions never change identity, so they are read once instead of subscribed to.
+const {
+  selectCell,
+  toggleNotesMode,
+  enterDigit,
+  eraseSelectedCell,
+  undo,
+  redo,
+  pause,
+  resume,
+  tick,
+  saveProgress,
+  openHintPreview,
+  dismissHint,
+  applyPreviewedHint,
+  watchRewardedAdForHint,
+  startNewGame,
+  startDailyChallenge,
+} = useGameStore.getState();
+
+const handleDigit = async (digit: Digit) => {
+  const result = await enterDigit(digit);
+  if (result === 'ignored' || !useGameStore.getState().settings.hapticsEnabled) return;
+  try {
+    if (result === 'ok') await Haptics.selectionAsync();
+    else {
+      await Haptics.notificationAsync(
+        result === 'completed'
+          ? Haptics.NotificationFeedbackType.Success
+          : Haptics.NotificationFeedbackType.Error,
+      );
+    }
+  } catch {
+    // Not every device has a haptics engine.
+  }
+};
+const onDigit = (digit: Digit) => void handleDigit(digit);
+const onHint = () => void openHintPreview();
+
+const handleApplyHint = async () => {
+  const result = await applyPreviewedHint();
+  if (!result.ok) Alert.alert('Hint not used', result.error ?? 'Please try again.');
 };
 
 export default function GameScreen() {
   const router = useRouter();
-  const systemScheme = useColorScheme();
+  const theme = useAppTheme();
+  const isDark = theme.mode === 'dark';
+  const isFocused = useIsFocused();
   const {
     activeGame,
+    loading,
     selectedIndex,
     notesMode,
     settings,
     statistics,
     hintGate,
     pendingHintPreview,
-    selectCell,
-    toggleNotesMode,
-    enterDigit,
-    eraseSelectedCell,
-    undo,
-    redo,
-    pause,
-    resume,
-    tick,
-    openHintPreview,
-    dismissHintPreview,
-    applyPreviewedHint,
-    watchRewardedAdForHint,
-    startNewGame,
-    startDailyChallenge,
-  } = useGameStore();
+    appliedHint,
+    hintBusy,
+    rewardedAdsAvailable,
+    newAchievementIds,
+    saveFailed,
+  } = useGameStore(
+    useShallow((s) => ({
+      activeGame: s.activeGame,
+      loading: s.loading,
+      selectedIndex: s.selectedIndex,
+      notesMode: s.notesMode,
+      settings: s.settings,
+      statistics: s.statistics,
+      hintGate: s.hintGate,
+      pendingHintPreview: s.pendingHintPreview,
+      appliedHint: s.appliedHint,
+      hintBusy: s.hintBusy,
+      rewardedAdsAvailable: s.rewardedAdsAvailable,
+      newAchievementIds: s.newAchievementIds,
+      saveFailed: s.saveFailed,
+    })),
+  );
 
-  const theme = resolveTheme(settings.theme, systemScheme);
-  const isDark = theme.mode === 'dark';
+  const [boardSize, setBoardSize] = useState(0);
+  const onBoardAreaLayout = useCallback((e: LayoutChangeEvent) => {
+    const { width, height } = e.nativeEvent.layout;
+    setBoardSize(Math.min(width - 12, height, MAX_BOARD_SIZE));
+  }, []);
+
+  // The clock runs only while the board is really in front of the player.
+  const hintOpen = pendingHintPreview !== null || appliedHint !== null;
+  const clockRunning = isFocused && !hintOpen && !loading && activeGame?.status === 'active';
+  useEffect(() => {
+    if (!clockRunning) return;
+    const interval = setInterval(tick, 1000);
+    return () => {
+      clearInterval(interval);
+      void saveProgress();
+    };
+  }, [clockRunning]);
 
   useEffect(() => {
-    if (!activeGame || activeGame.status !== 'active') return;
-    const interval = setInterval(() => {
-      void tick();
-    }, 1000);
-    return () => clearInterval(interval);
-  }, [activeGame?.id, activeGame?.status, tick]);
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'background') pause();
+    });
+    return () => sub.remove();
+  }, []);
 
   if (!activeGame) {
     return (
       <SafeAreaView style={[styles.empty, { backgroundColor: theme.background }]}>
         <Text style={styles.emptyEmoji}>🧩</Text>
-        <Text style={[styles.emptyText, { color: theme.textSecondary }]}>No active game right now.</Text>
+        <Text style={[styles.emptyText, { color: theme.textSecondary }]}>No game in progress.</Text>
         <Pressable
-          onPress={() => router.replace('/')}
+          accessibilityRole="button"
+          onPress={() => router.dismissTo('/')}
           style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
         >
           <Text style={[styles.primaryBtnText, { color: theme.accentText }]}>Back Home</Text>
@@ -75,32 +151,33 @@ export default function GameScreen() {
     );
   }
 
-  const handleDigit = async (digit: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9) => {
-    const result = await enterDigit(digit);
-    if (!settings.hapticsEnabled) return;
-    if (result === 'mistake' || result === 'failed') {
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-    } else if (result === 'completed') {
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    } else if (result === 'ok') {
-      void Haptics.selectionAsync();
+  const isDaily = activeGame.isDailyChallenge;
+  const goHome = () => {
+    if (router.canDismiss()) router.dismissTo('/');
+    else router.replace('/');
+  };
+
+  const playNext = async () => {
+    // A failed daily can be retried; once solved it is done, so carry on with a regular game.
+    const started =
+      isDaily && activeGame.status === 'failed'
+        ? await startDailyChallenge()
+        : await startNewGame(activeGame.difficulty);
+    if (!started) {
+      Alert.alert('Could not start the puzzle', useGameStore.getState().lastError ?? 'Please try again.');
     }
   };
 
-  const handleRestart = () => {
-    if (activeGame.isDailyChallenge) {
-      void startDailyChallenge();
-    } else {
-      void startNewGame(activeGame.difficulty);
-    }
+  const confirmNewPuzzle = () => {
+    Alert.alert('Start a new puzzle?', 'This ends your current game.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'New Puzzle', style: 'destructive', onPress: () => void playNext() },
+    ]);
   };
 
   const hintBadgeLabel =
-    hintGate.status === 'free_available'
-      ? '1'
-      : hintGate.status === 'reward_available'
-        ? `${hintGate.availableCredits}`
-        : 'Ad';
+    hintGate.status === 'free_available' ? '1' : `${hintGate.availableCredits}`;
+  const newAchievements = ACHIEVEMENT_CATALOG.filter((a) => newAchievementIds.includes(a.id));
 
   const totalEmptyAtStart = activeGame.puzzle.reduce<number>(
     (sum, val) => (val === 0 ? sum + 1 : sum),
@@ -129,38 +206,46 @@ export default function GameScreen() {
       {/* Custom Native Top Bar */}
       <View style={styles.topBar}>
         <Pressable
-          onPress={() => router.back()}
+          onPress={goHome}
           accessibilityRole="button"
           accessibilityLabel="Back"
           style={({ pressed }) => [styles.headerIconBtn, { opacity: pressed ? 0.5 : 1 }]}
         >
-          <Text style={[styles.backChevron, { color: theme.accent }]}>‹</Text>
+          <Ionicons name="chevron-back" size={26} color={theme.accent} />
         </Pressable>
 
-        <View pointerEvents="none" style={styles.progressTitleWrap}>
-          <Text style={[styles.progressTitle, { color: theme.text }]}>
+        <View
+          accessible
+          accessibilityLabel={`${solvedByPlayer} of ${totalEmptyAtStart} cells solved`}
+          style={styles.progressTitleWrap}
+        >
+          <Text maxFontSizeMultiplier={1.3} style={[styles.progressTitle, { color: theme.text }]}>
             {solvedByPlayer}/{totalEmptyAtStart}
           </Text>
         </View>
 
         <View style={styles.headerActions}>
+          {isDaily ? null : (
+            <Pressable
+              onPress={confirmNewPuzzle}
+              accessibilityRole="button"
+              accessibilityLabel="New puzzle"
+              style={({ pressed }) => [styles.headerIconBtn, { opacity: pressed ? 0.5 : 1 }]}
+            >
+              <Ionicons name="refresh" size={22} color={theme.accent} />
+            </Pressable>
+          )}
           <Pressable
-            onPress={handleRestart}
-            accessibilityRole="button"
-            accessibilityLabel="New puzzle"
-            style={({ pressed }) => [styles.headerIconBtn, { opacity: pressed ? 0.5 : 1 }]}
-          >
-            <Text style={[styles.headerGlyph, { color: theme.accent }]}>↻</Text>
-          </Pressable>
-          <Pressable
-            onPress={() => (activeGame.status === 'paused' ? void resume() : void pause())}
+            onPress={() => (activeGame.status === 'paused' ? resume() : pause())}
             accessibilityRole="button"
             accessibilityLabel={activeGame.status === 'paused' ? 'Resume game' : 'Pause game'}
             style={({ pressed }) => [styles.headerIconBtn, { opacity: pressed ? 0.5 : 1 }]}
           >
-            <Text style={[styles.headerGlyphSmall, { color: theme.accent }]}>
-              {activeGame.status === 'paused' ? '▶' : '⏸'}
-            </Text>
+            <Ionicons
+              name={activeGame.status === 'paused' ? 'play' : 'pause'}
+              size={22}
+              color={theme.accent}
+            />
           </Pressable>
           <Pressable
             onPress={() => router.push('/settings')}
@@ -168,7 +253,7 @@ export default function GameScreen() {
             accessibilityLabel="Settings"
             style={({ pressed }) => [styles.headerIconBtn, { opacity: pressed ? 0.5 : 1 }]}
           >
-            <Text style={[styles.headerGlyphSmall, { color: theme.accent }]}>⚙</Text>
+            <Ionicons name="settings-outline" size={22} color={theme.accent} />
           </Pressable>
         </View>
       </View>
@@ -184,29 +269,38 @@ export default function GameScreen() {
       </View>
 
       {/* Full-Height Balanced Play Area */}
+      {saveFailed ? (
+        <Text
+          accessibilityRole="alert"
+          style={[styles.saveWarning, { color: theme.danger, backgroundColor: theme.dangerSoft }]}
+        >
+          Progress could not be saved. Check that your device has free storage.
+        </Text>
+      ) : null}
+
       <View style={styles.playLayout}>
         {/* Crisp 4-Column Stat Strip */}
         <View style={styles.statsStrip}>
           <View style={styles.statCol}>
-            <Text style={[styles.statLabel, { color: theme.textMuted }]}>Total XP</Text>
-            <Text style={[styles.statValue, { color: theme.text }]}>
-              🏆 {statistics.totalXp}
+            <Text maxFontSizeMultiplier={1.2} style={[styles.statLabel, { color: theme.textMuted }]}>Total XP</Text>
+            <Text maxFontSizeMultiplier={1.2} style={[styles.statValue, { color: theme.text }]}>
+              {statistics.totalXp.toLocaleString()}
             </Text>
           </View>
           <View style={styles.statCol}>
-            <Text style={[styles.statLabel, { color: theme.textMuted }]}>Difficulty</Text>
-            <Text style={[styles.statValue, { color: theme.text }]}>
-              {activeGame.isDailyChallenge ? 'Daily' : DIFF_LABELS[activeGame.difficulty]}
+            <Text maxFontSizeMultiplier={1.2} style={[styles.statLabel, { color: theme.textMuted }]}>Difficulty</Text>
+            <Text maxFontSizeMultiplier={1.2} style={[styles.statValue, { color: theme.text }]}>
+              {activeGame.isDailyChallenge ? 'Daily' : DIFFICULTY_LABELS[activeGame.difficulty]}
             </Text>
           </View>
           <View style={styles.statCol}>
-            <Text style={[styles.statLabel, { color: theme.textMuted }]}>Time</Text>
-            <Text style={[styles.statValue, styles.tabular, { color: theme.text }]}>
+            <Text maxFontSizeMultiplier={1.2} style={[styles.statLabel, { color: theme.textMuted }]}>Time</Text>
+            <Text maxFontSizeMultiplier={1.2} style={[styles.statValue, styles.tabular, { color: theme.text }]}>
               {activeGame.status === 'paused' ? 'Paused' : formatDuration(activeGame.elapsedSeconds)}
             </Text>
           </View>
           <View style={[styles.statCol, { alignItems: 'flex-end' }]}>
-            <Text style={[styles.statLabel, { color: theme.textMuted }]}>Mistakes</Text>
+            <Text maxFontSizeMultiplier={1.2} style={[styles.statLabel, { color: theme.textMuted }]}>Mistakes</Text>
             <Text
               style={[
                 styles.statValue,
@@ -220,7 +314,7 @@ export default function GameScreen() {
         </View>
 
         {/* Center Edge-to-Edge Board */}
-        <View style={styles.boardArea}>
+        <View style={styles.boardArea} onLayout={onBoardAreaLayout}>
           {activeGame.status === 'paused' ? (
             <View
               style={[
@@ -228,13 +322,14 @@ export default function GameScreen() {
                 { backgroundColor: theme.background, borderColor: theme.border },
               ]}
             >
-              <Text style={styles.pausedEmoji}>⏸</Text>
+              <Ionicons name="pause-circle" size={52} color={theme.accent} />
               <Text style={[styles.pausedTitle, { color: theme.text }]}>Game Paused</Text>
               <Text style={[styles.pausedSub, { color: theme.textSecondary }]}>
-                Your board, notes, timer, and lives are safely saved.
+                Your progress is saved.
               </Text>
               <Pressable
-                onPress={() => void resume()}
+                accessibilityRole="button"
+                onPress={resume}
                 style={({ pressed }) => [
                   styles.primaryBtn,
                   { backgroundColor: theme.accent, opacity: pressed ? 0.88 : 1 },
@@ -245,17 +340,22 @@ export default function GameScreen() {
                 </Text>
               </Pressable>
             </View>
-          ) : (
+          ) : boardSize > 0 ? (
             <SudokuBoard
-              game={activeGame}
+              board={activeGame.board}
+              puzzle={activeGame.puzzle}
+              solution={activeGame.solution}
+              notes={activeGame.notes}
+              hintedIndices={activeGame.hintedIndices}
+              maxSize={boardSize}
               selectedIndex={selectedIndex}
               highlightConflicts={settings.highlightConflicts}
               highlightSameDigit={settings.highlightSameDigit}
-              hintHighlightIndices={pendingHintPreview?.highlightIndices}
+              hintHighlightIndices={appliedHint?.highlightIndices}
               theme={theme}
               onSelectCell={selectCell}
             />
-          )}
+          ) : null}
         </View>
 
         {/* Bottom Open-Canvas Controls & Number Strip */}
@@ -263,39 +363,51 @@ export default function GameScreen() {
           {activeGame.status !== 'paused' ? (
             <NumberPad
               board={activeGame.board}
+              solution={activeGame.solution}
               notesMode={notesMode}
-              canUndo={
-                activeGame.undoStack.length > 0 &&
-                !activeGame.undoStack[activeGame.undoStack.length - 1]?.wasHint
-              }
+              canUndo={activeGame.undoStack.length > 0}
               canRedo={activeGame.redoStack.length > 0}
               hintBadgeLabel={hintBadgeLabel}
               theme={theme}
-              onDigit={(d) => void handleDigit(d)}
-              onUndo={() => void undo()}
-              onRedo={() => void redo()}
-              onErase={() => void eraseSelectedCell()}
+              onDigit={onDigit}
+              onUndo={undo}
+              onRedo={redo}
+              onErase={eraseSelectedCell}
               onToggleNotes={toggleNotesMode}
-              onHint={() => void openHintPreview()}
+              onHint={onHint}
             />
           ) : null}
         </View>
       </View>
 
       <HintModal
-        visible={pendingHintPreview !== null}
         hintGate={hintGate}
-        hintPreview={pendingHintPreview}
+        preview={pendingHintPreview}
+        applied={isTerminal ? null : appliedHint}
+        busy={hintBusy}
+        canWatchAd={rewardedAdsAvailable}
         theme={theme}
-        onDismiss={dismissHintPreview}
-        onApplyHint={() => void applyPreviewedHint()}
+        onDismiss={dismissHint}
+        onApplyHint={() => void handleApplyHint()}
         onWatchAd={() => void watchRewardedAdForHint()}
       />
 
+      {loading && !isTerminal ? (
+        <View style={styles.loadingOverlay}>
+          <ActivityIndicator size="large" color={theme.accentText} />
+        </View>
+      ) : null}
+
       {/* Celebratory / Game Over Modal */}
-      <Modal visible={isTerminal} transparent animationType="fade">
+      <Modal
+        visible={isTerminal && isFocused}
+        transparent
+        animationType="fade"
+        onRequestClose={goHome}
+      >
         <View style={styles.modalBackdrop}>
           <View
+            accessibilityViewIsModal
             style={[
               styles.modalCard,
               { backgroundColor: theme.surface, borderColor: theme.border },
@@ -316,10 +428,16 @@ export default function GameScreen() {
             {activeGame.status === 'completed' ? (
               <View style={[styles.xpBadge, { backgroundColor: isDark ? '#3B280D' : '#FEF3C7' }]}>
                 <Text style={[styles.xpBadgeText, { color: isDark ? '#FDE68A' : '#92400E' }]}>
-                  ⚡ +{earnedXp} XP Earned
+                  +{earnedXp} XP
                 </Text>
               </View>
             ) : null}
+
+            {newAchievements.map((a) => (
+              <Text key={a.id} style={[styles.achievement, { color: theme.text }]}>
+                🏅 Achievement unlocked: {a.title}
+              </Text>
+            ))}
 
             <View style={styles.modalStatsRow}>
               <View style={[styles.modalStat, { backgroundColor: theme.background }]}>
@@ -345,23 +463,34 @@ export default function GameScreen() {
             <Text style={[styles.modalBody, { color: theme.textSecondary }]}>
               {activeGame.status === 'completed'
                 ? activeGame.mistakes === 0
-                  ? 'Flawless run! Keep that streak burning.'
-                  : 'Great solve! Ready for the next puzzle?'
-                : 'You used all 3 lives. Try again and conquer it!'}
+                  ? 'Flawless! Not a single mistake.'
+                  : 'Great solve! Ready for the next one?'
+                : isDaily
+                  ? 'That was your third mistake. You can try this challenge again.'
+                  : 'That was your third mistake. A fresh puzzle is waiting.'}
             </Text>
 
             <View style={styles.modalActions}>
               <Pressable
-                onPress={() => router.replace('/')}
+                accessibilityRole="button"
+                onPress={goHome}
                 style={[styles.secondaryBtn, { borderColor: theme.border }]}
               >
                 <Text style={[styles.secondaryBtnText, { color: theme.textSecondary }]}>Home</Text>
               </Pressable>
               <Pressable
-                onPress={handleRestart}
+                accessibilityRole="button"
+                disabled={loading}
+                onPress={() => void playNext()}
                 style={[styles.primaryBtn, { flex: 1.4, backgroundColor: theme.accent }]}
               >
-                <Text style={[styles.primaryBtnText, { color: '#FFFFFF' }]}>Play Again</Text>
+                {loading ? (
+                  <ActivityIndicator color={theme.accentText} />
+                ) : (
+                  <Text style={[styles.primaryBtnText, { color: theme.accentText }]}>
+                    {isDaily && activeGame.status === 'failed' ? 'Try Again' : 'New Game'}
+                  </Text>
+                )}
               </Pressable>
             </View>
           </View>
@@ -372,6 +501,13 @@ export default function GameScreen() {
 }
 
 const styles = StyleSheet.create({
+  loadingOverlay: {
+    ...StyleSheet.absoluteFill,
+    backgroundColor: 'rgba(10,16,28,0.45)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  saveWarning: { fontSize: 13, fontWeight: '600', textAlign: 'center', padding: 8 },
   safe: { flex: 1 },
   empty: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 14, padding: 24 },
   emptyEmoji: { fontSize: 44 },
@@ -384,18 +520,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
   },
   headerIconBtn: {
-    width: 40,
-    height: 40,
+    width: 44,
+    height: 44,
     alignItems: 'center',
     justifyContent: 'center',
     borderRadius: 20,
   },
-  backChevron: {
-    fontSize: 34,
-    fontWeight: '300',
-    marginTop: -4,
-  },
   progressTitleWrap: {
+    pointerEvents: 'none',
     position: 'absolute',
     left: 0,
     right: 0,
@@ -410,13 +542,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 2,
-  },
-  headerGlyph: {
-    fontSize: 25,
-    fontWeight: '500',
-  },
-  headerGlyphSmall: {
-    fontSize: 19,
   },
   thinProgressTrack: {
     height: 2.5,
@@ -473,7 +598,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
   },
-  pausedEmoji: { fontSize: 42, marginBottom: 4 },
   pausedTitle: { fontSize: 22, fontWeight: '800' },
   pausedSub: { fontSize: 14, textAlign: 'center', marginBottom: 10, lineHeight: 20 },
   primaryBtn: { borderRadius: 999, paddingVertical: 14, paddingHorizontal: 28, alignItems: 'center' },
@@ -504,6 +628,7 @@ const styles = StyleSheet.create({
   },
   modalEmoji: { fontSize: 52 },
   modalTitle: { fontSize: 26, fontWeight: '800', textAlign: 'center' },
+  achievement: { fontSize: 14, fontWeight: '600', textAlign: 'center' },
   xpBadge: { paddingHorizontal: 14, paddingVertical: 6, borderRadius: 999 },
   xpBadgeText: { fontSize: 14, fontWeight: '800' },
   modalStatsRow: { flexDirection: 'row', gap: 10, width: '100%', marginVertical: 2 },

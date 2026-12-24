@@ -36,13 +36,19 @@ export function getAppContainer(): Promise<AppContainer> {
       const settingsRepo = new SettingsRepository(db);
       const tokenStore = new ExpoSecureTokenStore();
 
-      const baseUrl = process.env.EXPO_PUBLIC_API_BASE_URL ?? 'http://localhost:3000/api/v1';
+      // Without a configured backend a store build stays a purely local, guest-only app.
+      const configuredUrl = process.env.EXPO_PUBLIC_API_BASE_URL?.trim();
+      const baseUrl = configuredUrl || (__DEV__ ? 'http://localhost:3000/api/v1' : '');
       const apiClient = new ApiClient({ baseUrl, tokenStore });
       const adAdapter = new UnavailableRewardedAdAdapter();
 
       const isAuthenticated = async () => {
-        const tokens = await tokenStore.getTokens();
-        return tokens !== null;
+        if (!baseUrl) return false;
+        try {
+          return (await tokenStore.getTokens()) !== null;
+        } catch {
+          return false; // An unreadable keychain must not block offline play.
+        }
       };
 
       const syncService = new SyncService(syncRepo, apiClient, isAuthenticated);
@@ -60,6 +66,10 @@ export function getAppContainer(): Promise<AppContainer> {
         entitlementService,
       };
     })();
+    // Do not cache a failure, otherwise "Retry" could never succeed.
+    containerPromise.catch(() => {
+      containerPromise = null;
+    });
   }
   return containerPromise;
 }

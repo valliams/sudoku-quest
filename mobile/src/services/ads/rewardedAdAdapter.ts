@@ -12,6 +12,8 @@ export type RewardedAdShowResult =
   | { status: 'error'; message: string };
 
 export interface RewardedAdAdapter {
+  /** False when no ad SDK is linked; the UI must not offer rewarded hints then. */
+  readonly isAvailable: boolean;
   getAdUnitId(platform: 'ios' | 'android'): string;
   showRewardedAd(params: {
     adUnitId: string;
@@ -41,6 +43,8 @@ export function resolveRewardedAdUnitId(platform: 'ios' | 'android'): string {
  * Never fabricates rewards.
  */
 export class UnavailableRewardedAdAdapter implements RewardedAdAdapter {
+  readonly isAvailable = false;
+
   getAdUnitId(platform: 'ios' | 'android'): string {
     return resolveRewardedAdUnitId(platform);
   }

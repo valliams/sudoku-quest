@@ -69,6 +69,28 @@ function wrapNativeExecutor(target: {
 }
 
 /**
+ * Runs database work strictly one at a time, in call order. An exclusive transaction uses its
+ * own connection, so an overlapping write on the main one would fail with "database is locked".
+ */
+export function serializeDatabase(db: SqlDatabase): SqlDatabase {
+  let tail: Promise<unknown> = Promise.resolve();
+  const run = <T>(work: () => Promise<T>): Promise<T> => {
+    const result = tail.then(work);
+    tail = result.catch(() => undefined);
+    return result;
+  };
+  return {
+    execAsync: (sql) => run(() => db.execAsync(sql)),
+    runAsync: (sql, params) => run(() => db.runAsync(sql, params)),
+    getFirstAsync: <T>(sql: string, params?: readonly SqlParam[]) =>
+      run(() => db.getFirstAsync<T>(sql, params)),
+    getAllAsync: <T>(sql: string, params?: readonly SqlParam[]) =>
+      run(() => db.getAllAsync<T>(sql, params)),
+    withTransactionAsync: (fn) => run(() => db.withTransactionAsync(fn)),
+  };
+}
+
+/**
  * Opens the on-device SQLite database via `expo-sqlite` (dynamically imported so
  * pure Node unit tests never attempt to load native modules).
  */
@@ -88,6 +110,7 @@ export async function openExpoDatabase(dbName = 'sudoku_quest.db'): Promise<SqlD
     },
   };
 
+  await adapter.execAsync('PRAGMA journal_mode = WAL;');
   await runMigrations(adapter);
-  return adapter;
+  return serializeDatabase(adapter);
 }

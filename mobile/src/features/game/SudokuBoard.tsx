@@ -1,12 +1,17 @@
-import React, { useMemo } from 'react';
-import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import React, { memo, useMemo } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { boxOf, colOf, findConflictIndices, rowOf } from '../../domain/sudoku/grid';
-import type { ActiveGameState } from '../../domain/gameplay/types';
-import type { Digit } from '../../domain/sudoku/types';
+import { ALL_DIGITS, type Grid, type NotesGrid } from '../../domain/sudoku/types';
 import type { ThemePalette } from '../../shared/theme';
 
 interface SudokuBoardProps {
-  game: ActiveGameState;
+  board: Grid;
+  puzzle: Grid;
+  solution: Grid;
+  notes: NotesGrid;
+  hintedIndices: number[];
+  /** Largest outer size the board may take, in points. */
+  maxSize: number;
   selectedIndex: number | null;
   highlightConflicts: boolean;
   highlightSameDigit: boolean;
@@ -15,70 +20,70 @@ interface SudokuBoardProps {
   onSelectCell: (index: number) => void;
 }
 
-export function SudokuBoard({
-  game,
+const BORDER = 2;
+
+/** Memoized so the running timer never re-renders the board. */
+export const SudokuBoard = memo(function SudokuBoard({
+  board,
+  puzzle,
+  solution,
+  notes,
+  hintedIndices,
+  maxSize,
   selectedIndex,
   highlightConflicts,
   highlightSameDigit,
-  hintHighlightIndices = [],
+  hintHighlightIndices,
   theme,
   onSelectCell,
 }: SudokuBoardProps) {
-  const { width } = useWindowDimensions();
-  const boardSize = Math.min(width - 12, 468);
-  const cellSize = Math.floor(boardSize / 9);
-  const actualBoardSize = cellSize * 9;
+  const cellSize = Math.floor((maxSize - BORDER * 2) / 9);
+  const boardSize = cellSize * 9 + BORDER * 2;
 
   const conflicts = useMemo(
-    () => (highlightConflicts ? findConflictIndices(game.board) : new Set<number>()),
-    [game.board, highlightConflicts],
+    () => (highlightConflicts ? findConflictIndices(board) : new Set<number>()),
+    [board, highlightConflicts],
   );
-
   const hintSet = useMemo(() => new Set(hintHighlightIndices), [hintHighlightIndices]);
-  const selectedDigit = selectedIndex !== null ? game.board[selectedIndex] : 0;
-  const selectedRow = selectedIndex !== null ? rowOf(selectedIndex) : -1;
-  const selectedCol = selectedIndex !== null ? colOf(selectedIndex) : -1;
-  const selectedBox = selectedIndex !== null ? boxOf(selectedIndex) : -1;
+  const selectedDigit = selectedIndex !== null ? board[selectedIndex]! : 0;
 
   return (
     <View
       style={[
         styles.board,
         {
-          width: actualBoardSize + 4,
-          height: actualBoardSize + 4,
+          width: boardSize,
+          height: boardSize,
           borderColor: theme.borderStrong,
           backgroundColor: theme.cellDefault,
         },
       ]}
-      accessibilityLabel="Sudoku board"
     >
       {Array.from({ length: 9 }, (_, r) => (
         <View key={r} style={styles.row}>
           {Array.from({ length: 9 }, (__, c) => {
             const idx = r * 9 + c;
-            const value = game.board[idx]!;
-            const isGiven = game.puzzle[idx] !== 0;
-            const isHinted = game.hintedIndices.includes(idx);
+            const value = board[idx]!;
+            const isGiven = puzzle[idx] !== 0;
+            const isHinted = hintedIndices.includes(idx);
             const isSelected = idx === selectedIndex;
             const isPeer =
               selectedIndex !== null &&
-              !isSelected &&
-              (r === selectedRow || c === selectedCol || boxOf(idx) === selectedBox);
-            const isSameDigit =
-              highlightSameDigit && selectedDigit !== 0 && value === selectedDigit && !isSelected;
-            const isConflict =
-              conflicts.has(idx) || (value !== 0 && !isGiven && value !== game.solution[idx]);
-            const isHintHighlight = hintSet.has(idx);
+              (r === rowOf(selectedIndex) ||
+                c === colOf(selectedIndex) ||
+                boxOf(idx) === boxOf(selectedIndex));
+            const isWrong = value !== 0 && value !== solution[idx];
+            const isConflict = isWrong || conflicts.has(idx);
 
             let backgroundColor = theme.cellDefault;
             if (isSelected) backgroundColor = theme.cellSelected;
             else if (isConflict) backgroundColor = theme.cellConflictBg;
-            else if (isHintHighlight) backgroundColor = theme.accentSoft;
-            else if (isSameDigit) backgroundColor = theme.cellSameDigit;
+            else if (hintSet.has(idx)) backgroundColor = theme.accentSoft;
+            else if (highlightSameDigit && selectedDigit !== 0 && value === selectedDigit)
+              backgroundColor = theme.cellSameDigit;
             else if (isPeer) backgroundColor = theme.cellPeer;
 
-            const textColor = isConflict
+            const color = isConflict
               ? theme.cellConflictText
               : isHinted
                 ? theme.cellHintText
@@ -86,100 +91,150 @@ export function SudokuBoard({
                   ? theme.cellGivenText
                   : theme.cellUserText;
 
-            const borderRightWidth = c < 8 && c !== 2 && c !== 5 ? 1 : 0;
-            const borderBottomWidth = r < 8 && r !== 2 && r !== 5 ? 1 : 0;
-            const notes = game.notes[idx]!;
-
             return (
-              <Pressable
+              <Cell
                 key={idx}
-                onPress={() => onSelectCell(idx)}
-                accessibilityRole="button"
-                accessibilityLabel={`Row ${r + 1}, Column ${c + 1}${value ? `, value ${value}` : ', empty'}`}
-                style={[
-                  styles.cell,
-                  {
-                    width: cellSize,
-                    height: cellSize,
-                    backgroundColor,
-                    borderRightWidth,
-                    borderBottomWidth,
-                    borderRightColor: theme.cellBorder,
-                    borderBottomColor: theme.cellBorder,
-                  },
-                ]}
-              >
-                {value !== 0 ? (
-                  <Text
-                    style={[
-                      styles.digit,
-                      {
-                        fontSize: Math.round(cellSize * 0.61),
-                        fontWeight: isGiven ? '500' : '600',
-                        color: textColor,
-                      },
-                    ]}
-                  >
-                    {value}
-                  </Text>
-                ) : notes.length > 0 ? (
-                  <View style={styles.notesGrid}>
-                    {([1, 2, 3, 4, 5, 6, 7, 8, 9] as Digit[]).map((d) => (
-                      <Text
-                        key={d}
-                        style={[
-                          styles.noteDigit,
-                          {
-                            fontSize: Math.max(9, Math.round(cellSize * 0.24)),
-                            color: notes.includes(d) ? theme.textSecondary : 'transparent',
-                          },
-                        ]}
-                      >
-                        {d}
-                      </Text>
-                    ))}
-                  </View>
-                ) : null}
-              </Pressable>
+                index={idx}
+                value={value}
+                notes={notes[idx]!.join('')}
+                size={cellSize}
+                color={color}
+                noteColor={theme.textSecondary}
+                backgroundColor={backgroundColor}
+                borderColor={theme.cellBorder}
+                isGiven={isGiven}
+                isWrong={isWrong}
+                isSelected={isSelected}
+                onSelect={onSelectCell}
+              />
             );
           })}
         </View>
       ))}
-      <View
-        pointerEvents="none"
-        style={[styles.dividerV, { left: cellSize * 3 - 1, backgroundColor: theme.borderStrong }]}
-      />
-      <View
-        pointerEvents="none"
-        style={[styles.dividerV, { left: cellSize * 6 - 1, backgroundColor: theme.borderStrong }]}
-      />
-      <View
-        pointerEvents="none"
-        style={[styles.dividerH, { top: cellSize * 3 - 1, backgroundColor: theme.borderStrong }]}
-      />
-      <View
-        pointerEvents="none"
-        style={[styles.dividerH, { top: cellSize * 6 - 1, backgroundColor: theme.borderStrong }]}
-      />
+      {[3, 6].map((n) => (
+        <React.Fragment key={n}>
+          <View
+            style={[styles.dividerV, { left: cellSize * n - 1, backgroundColor: theme.borderStrong }]}
+          />
+          <View
+            style={[styles.dividerH, { top: cellSize * n - 1, backgroundColor: theme.borderStrong }]}
+          />
+        </React.Fragment>
+      ))}
     </View>
   );
+});
+
+interface CellProps {
+  index: number;
+  value: number;
+  /** Pencilled digits, e.g. "139" (a string keeps the memo comparison cheap and stable). */
+  notes: string;
+  size: number;
+  color: string;
+  noteColor: string;
+  backgroundColor: string;
+  borderColor: string;
+  isGiven: boolean;
+  isWrong: boolean;
+  isSelected: boolean;
+  onSelect: (index: number) => void;
 }
+
+const Cell = memo(function Cell({
+  index,
+  value,
+  notes,
+  size,
+  color,
+  noteColor,
+  backgroundColor,
+  borderColor,
+  isGiven,
+  isWrong,
+  isSelected,
+  onSelect,
+}: CellProps) {
+  const row = rowOf(index);
+  const col = colOf(index);
+  const content =
+    value !== 0
+      ? `${value}${isGiven ? ', given' : isWrong ? ', incorrect' : ''}`
+      : notes
+        ? `notes ${notes.split('').join(' ')}`
+        : 'empty';
+
+  return (
+    <Pressable
+      onPress={() => onSelect(index)}
+      accessibilityRole="button"
+      accessibilityLabel={`Row ${row + 1}, column ${col + 1}, ${content}`}
+      accessibilityState={{ selected: isSelected }}
+      style={[
+        styles.cell,
+        {
+          width: size,
+          height: size,
+          backgroundColor,
+          borderColor,
+          borderRightWidth: col % 3 === 2 ? 0 : 1,
+          borderBottomWidth: row % 3 === 2 ? 0 : 1,
+        },
+      ]}
+    >
+      {value !== 0 ? (
+        // The board has a fixed size, so its digits scale with the cells, not the system font.
+        <Text
+          allowFontScaling={false}
+          style={[
+            styles.digit,
+            { fontSize: Math.round(size * 0.61), fontWeight: isGiven ? '500' : '600', color },
+          ]}
+        >
+          {value}
+        </Text>
+      ) : notes ? (
+        <View style={styles.notesGrid}>
+          {ALL_DIGITS.map((d) => (
+            <Text
+              key={d}
+              allowFontScaling={false}
+              style={[
+                styles.noteDigit,
+                {
+                  fontSize: Math.max(8, Math.round(size * 0.24)),
+                  lineHeight: Math.floor(size * 0.3),
+                  color: noteColor,
+                  opacity: notes.includes(String(d)) ? 1 : 0,
+                },
+              ]}
+            >
+              {d}
+            </Text>
+          ))}
+        </View>
+      ) : null}
+    </Pressable>
+  );
+});
 
 const styles = StyleSheet.create({
   board: {
-    borderWidth: 2,
+    borderWidth: BORDER,
     borderRadius: 4,
     overflow: 'hidden',
     alignSelf: 'center',
   },
   dividerV: {
     position: 'absolute',
+    pointerEvents: 'none',
     top: 0,
     bottom: 0,
     width: 2,
   },
   dividerH: {
     position: 'absolute',
+    pointerEvents: 'none',
     left: 0,
     right: 0,
     height: 2,

@@ -1,8 +1,17 @@
 import type { SqlDatabase, SqlExecutor } from '../sqlite/database';
 import type { ActiveGameState, GameOutcome, UndoEntry } from '../../domain/gameplay/types';
+import { hasPlayerProgress } from '../../domain/gameplay/rules';
 import type { CompletedGameSummary } from '../../domain/progression/xp';
 import type { Difficulty, Grid, NotesGrid } from '../../domain/sudoku/types';
 import { calculateGameXp } from '../../domain/progression/xp';
+
+export interface FinalizeGameParams {
+  state: ActiveGameState;
+  outcome: GameOutcome;
+  resultEventId: string;
+  xpEventId?: string;
+  endedAt: string;
+}
 
 interface ActiveGameRow {
   id: string;
@@ -42,6 +51,22 @@ interface CompletedGameRow {
   result_event_id: string;
 }
 
+/** Drops undo history written in an older format instead of failing to load the game. */
+function parseUndoStack(json: string): UndoEntry[] {
+  const entries = JSON.parse(json) as Partial<UndoEntry>[];
+  return entries.every((e) => Array.isArray(e.changes)) ? (entries as UndoEntry[]) : [];
+}
+
+function tryMapActiveRow(row: ActiveGameRow): ActiveGameState | null {
+  try {
+    const game = mapActiveRow(row);
+    const grids = [game.puzzle, game.solution, game.board, game.notes];
+    return grids.every((g) => Array.isArray(g) && g.length === 81) ? game : null;
+  } catch {
+    return null;
+  }
+}
+
 function mapActiveRow(row: ActiveGameRow): ActiveGameState {
   return {
     id: row.id,
@@ -51,8 +76,8 @@ function mapActiveRow(row: ActiveGameRow): ActiveGameState {
     solution: JSON.parse(row.solution_json) as Grid,
     board: JSON.parse(row.board_json) as Grid,
     notes: JSON.parse(row.notes_json) as NotesGrid,
-    undoStack: JSON.parse(row.undo_stack_json) as UndoEntry[],
-    redoStack: JSON.parse(row.redo_stack_json) as UndoEntry[],
+    undoStack: parseUndoStack(row.undo_stack_json),
+    redoStack: parseUndoStack(row.redo_stack_json),
     hintedIndices: JSON.parse(row.hinted_indices_json) as number[],
     mistakes: row.mistakes,
     livesRemaining: row.lives_remaining,
@@ -87,6 +112,7 @@ function mapCompletedRow(row: CompletedGameRow): CompletedGameSummary {
 export class GameRepository {
   constructor(private readonly db: SqlDatabase) {}
 
+  /** Upserts an in-progress game. A finished game is immutable: late saves are ignored. */
   async saveActiveGame(state: ActiveGameState, executor: SqlExecutor = this.db): Promise<void> {
     await executor.runAsync(
       `INSERT INTO active_games (
@@ -106,7 +132,8 @@ export class GameRepository {
         hints_used = excluded.hints_used,
         elapsed_seconds = excluded.elapsed_seconds,
         status = excluded.status,
-        updated_at = excluded.updated_at`,
+        updated_at = excluded.updated_at
+      WHERE active_games.status IN ('active', 'paused')`,
       [
         state.id,
         state.puzzleId,
@@ -133,14 +160,74 @@ export class GameRepository {
     );
   }
 
-  async getLatestResumableGame(): Promise<ActiveGameState | null> {
-    const row = await this.db.getFirstAsync<ActiveGameRow>(
+  /** Timer-only autosave; avoids rewriting the board and undo history every few seconds. */
+  async saveElapsed(id: string, elapsedSeconds: number): Promise<void> {
+    await this.db.runAsync(
+      `UPDATE active_games SET elapsed_seconds = MAX(elapsed_seconds, ?)
+       WHERE id = ? AND status IN ('active', 'paused')`,
+      [elapsedSeconds, id],
+    );
+  }
+
+  /** In-progress games, most recently played first. Unreadable rows are skipped. */
+  async listInProgressGames(executor: SqlExecutor = this.db): Promise<ActiveGameState[]> {
+    const rows = await executor.getAllAsync<ActiveGameRow>(
       `SELECT * FROM active_games
        WHERE status IN ('active', 'paused')
-       ORDER BY updated_at DESC
-       LIMIT 1`,
+       ORDER BY updated_at DESC`,
     );
-    return row ? mapActiveRow(row) : null;
+    return rows.map(tryMapActiveRow).filter((g): g is ActiveGameState => g !== null);
+  }
+
+  async getLatestResumableGame(): Promise<ActiveGameState | null> {
+    return (await this.listInProgressGames())[0] ?? null;
+  }
+
+  /**
+   * Saves a new game and closes the one it replaces. There is one regular and one daily slot.
+   * Replaced games the player actually touched are recorded as abandoned.
+   */
+  async startGame(state: ActiveGameState, generateId: () => string): Promise<void> {
+    await this.db.withTransactionAsync(async (tx) => {
+      const replaced = (await this.listInProgressGames(tx)).filter(
+        (g) => g.isDailyChallenge === state.isDailyChallenge && g.id !== state.id,
+      );
+      await this.closeGames(tx, replaced, generateId, state.startedAt);
+      await this.saveActiveGame(state, tx);
+    });
+  }
+
+  /** Keeps only the newest game per slot (older builds could leave orphans behind). */
+  async closeOrphanedGames(generateId: () => string, nowIso: string): Promise<void> {
+    await this.db.withTransactionAsync(async (tx) => {
+      const seen = new Set<boolean>();
+      const orphans = (await this.listInProgressGames(tx)).filter((g) => {
+        if (seen.has(g.isDailyChallenge)) return true;
+        seen.add(g.isDailyChallenge);
+        return false;
+      });
+      await this.closeGames(tx, orphans, generateId, nowIso);
+    });
+  }
+
+  private async closeGames(
+    tx: SqlExecutor,
+    games: ActiveGameState[],
+    generateId: () => string,
+    nowIso: string,
+  ): Promise<void> {
+    for (const game of games) {
+      if (hasPlayerProgress(game)) {
+        await this.writeFinalGame(tx, {
+          state: game,
+          outcome: 'abandoned',
+          resultEventId: generateId(),
+          endedAt: nowIso,
+        });
+      } else {
+        await tx.runAsync('DELETE FROM active_games WHERE id = ?', [game.id]);
+      }
+    }
   }
 
   async getActiveGameById(id: string): Promise<ActiveGameState | null> {
@@ -148,7 +235,7 @@ export class GameRepository {
       'SELECT * FROM active_games WHERE id = ?',
       [id],
     );
-    return row ? mapActiveRow(row) : null;
+    return row ? tryMapActiveRow(row) : null;
   }
 
   /**
@@ -156,13 +243,12 @@ export class GameRepository {
    * `completed_games` record, records `game_events`, and enqueues the durable
    * `sync_outbox` event (and XP event when won) inside ONE SQLite transaction.
    */
-  async finalizeGame(params: {
-    state: ActiveGameState;
-    outcome: GameOutcome;
-    resultEventId: string;
-    xpEventId?: string;
-    endedAt: string;
-  }): Promise<CompletedGameSummary> {
+  async finalizeGame(params: FinalizeGameParams): Promise<CompletedGameSummary> {
+    return this.db.withTransactionAsync((tx) => this.writeFinalGame(tx, params));
+  }
+
+  /** Body of `finalizeGame`, for callers that already hold a transaction. */
+  async writeFinalGame(tx: SqlExecutor, params: FinalizeGameParams): Promise<CompletedGameSummary> {
     const { state, outcome, resultEventId, xpEventId, endedAt } = params;
     const terminalState: ActiveGameState = {
       ...state,
@@ -197,77 +283,80 @@ export class GameRepository {
       endedAt: summary.endedAt,
     };
 
-    await this.db.withTransactionAsync(async (tx) => {
-      await this.saveActiveGame(terminalState, tx);
+    await this.saveActiveGame(terminalState, tx);
 
-      await tx.runAsync(
-        `INSERT OR IGNORE INTO completed_games (
-          id, puzzle_id, difficulty, outcome, duration_seconds, mistakes,
-          hints_used, is_daily_challenge, started_at, ended_at, result_event_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          summary.id,
-          summary.puzzleId,
-          summary.difficulty,
-          summary.outcome,
-          summary.durationSeconds,
-          summary.mistakes,
-          summary.hintsUsed,
-          summary.isDailyChallenge ? 1 : 0,
-          summary.startedAt,
-          summary.endedAt,
-          summary.resultEventId,
-        ],
-      );
+    await tx.runAsync(
+      `INSERT OR IGNORE INTO completed_games (
+        id, puzzle_id, difficulty, outcome, duration_seconds, mistakes,
+        hints_used, is_daily_challenge, started_at, ended_at, result_event_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        summary.id,
+        summary.puzzleId,
+        summary.difficulty,
+        summary.outcome,
+        summary.durationSeconds,
+        summary.mistakes,
+        summary.hintsUsed,
+        summary.isDailyChallenge ? 1 : 0,
+        summary.startedAt,
+        summary.endedAt,
+        summary.resultEventId,
+      ],
+    );
 
-      await tx.runAsync(
-        `INSERT OR IGNORE INTO game_events (id, game_id, event_type, payload_json, created_at, sync_state)
-         VALUES (?, ?, ?, ?, ?, 'pending')`,
-        [resultEventId, state.id, 'game_completed', JSON.stringify(syncPayload), endedAt],
-      );
+    await tx.runAsync(
+      `INSERT OR IGNORE INTO game_events (id, game_id, event_type, payload_json, created_at, sync_state)
+       VALUES (?, ?, ?, ?, ?, 'pending')`,
+      [resultEventId, state.id, 'game_completed', JSON.stringify(syncPayload), endedAt],
+    );
 
-      await tx.runAsync(
-        `INSERT OR IGNORE INTO sync_outbox (event_id, event_type, schema_version, payload_json, created_at, status)
-         VALUES (?, ?, 1, ?, ?, 'pending')`,
-        [resultEventId, 'game_completed', JSON.stringify(syncPayload), endedAt],
-      );
+    await tx.runAsync(
+      `INSERT OR IGNORE INTO sync_outbox (event_id, event_type, schema_version, payload_json, created_at, status)
+       VALUES (?, ?, 1, ?, ?, 'pending')`,
+      [resultEventId, 'game_completed', JSON.stringify(syncPayload), endedAt],
+    );
 
-      if (outcome === 'completed' && xpEventId) {
-        const xp = calculateGameXp(summary);
-        if (xp > 0) {
-          await tx.runAsync(
-            `INSERT OR IGNORE INTO sync_outbox (event_id, event_type, schema_version, payload_json, created_at, status)
-             VALUES (?, ?, 1, ?, ?, 'pending')`,
-            [
-              xpEventId,
-              'xp_earned',
-              JSON.stringify({ gameId: summary.id, amount: xp, difficulty: summary.difficulty }),
-              endedAt,
-            ],
-          );
-        }
+    if (outcome === 'completed' && xpEventId) {
+      const xp = calculateGameXp(summary);
+      if (xp > 0) {
+        await tx.runAsync(
+          `INSERT OR IGNORE INTO sync_outbox (event_id, event_type, schema_version, payload_json, created_at, status)
+           VALUES (?, ?, 1, ?, ?, 'pending')`,
+          [
+            xpEventId,
+            'xp_earned',
+            JSON.stringify({ gameId: summary.id, amount: xp, difficulty: summary.difficulty }),
+            endedAt,
+          ],
+        );
       }
-    });
+    }
 
     return summary;
   }
 
-  async listCompletedGames(limit = 500): Promise<CompletedGameSummary[]> {
+  /** Full history: XP, levels and achievements are derived from it, so it must not be truncated. */
+  async listCompletedGames(): Promise<CompletedGameSummary[]> {
     const rows = await this.db.getAllAsync<CompletedGameRow>(
-      'SELECT * FROM completed_games ORDER BY ended_at DESC LIMIT ?',
-      [limit],
+      'SELECT * FROM completed_games ORDER BY ended_at DESC',
     );
     return rows.map(mapCompletedRow);
   }
 
-  async clearAllLocalGameData(): Promise<void> {
+  /** `todayUtc` hint usage is kept so a reset cannot be used to refill the daily free hint. */
+  async clearAllLocalGameData(todayUtc: string): Promise<void> {
     await this.db.withTransactionAsync(async (tx) => {
       await tx.runAsync('DELETE FROM game_events');
       await tx.runAsync('DELETE FROM active_games');
       await tx.runAsync('DELETE FROM completed_games');
       await tx.runAsync('DELETE FROM achievements_cache');
       await tx.runAsync('DELETE FROM statistics_cache');
-      await tx.runAsync('DELETE FROM hint_usage_events');
+      await tx.runAsync(
+        `DELETE FROM hint_usage_events
+         WHERE NOT (hint_source = 'daily_free' AND entitlement_date IS NOT NULL AND entitlement_date >= ?)`,
+        [todayUtc],
+      );
       await tx.runAsync('DELETE FROM sync_outbox');
     });
   }

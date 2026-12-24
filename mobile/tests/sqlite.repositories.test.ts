@@ -1,6 +1,5 @@
-import { DatabaseSync } from 'node:sqlite';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { runMigrations, type SqlDatabase, type SqlExecutor, type SqlParam } from '../src/data/sqlite/database';
+import { runMigrations, type SqlDatabase } from '../src/data/sqlite/database';
 import {
   GameRepository,
   HintRepository,
@@ -12,43 +11,7 @@ import { generatePuzzle } from '../src/domain/sudoku';
 import { commitDigit, createGameSession } from '../src/domain/gameplay';
 import { ApiClient, ApiError } from '../src/services/api/apiClient';
 import { SyncService } from '../src/services/sync/syncService';
-
-function createNodeSqliteAdapter(): SqlDatabase {
-  const native = new DatabaseSync(':memory:');
-  const executor: SqlExecutor = {
-    async execAsync(sql: string) {
-      native.exec(sql);
-    },
-    async runAsync(sql: string, params: readonly SqlParam[] = []) {
-      const stmt = native.prepare(sql);
-      const res = stmt.run(...params);
-      return { changes: Number(res.changes), lastInsertRowId: Number(res.lastInsertRowid) };
-    },
-    async getFirstAsync<T>(sql: string, params: readonly SqlParam[] = []) {
-      const stmt = native.prepare(sql);
-      const row = stmt.get(...params);
-      return (row as T | undefined) ?? null;
-    },
-    async getAllAsync<T>(sql: string, params: readonly SqlParam[] = []) {
-      const stmt = native.prepare(sql);
-      return stmt.all(...params) as T[];
-    },
-  };
-  return {
-    ...executor,
-    async withTransactionAsync<T>(fn: (tx: SqlExecutor) => Promise<T>): Promise<T> {
-      native.exec('BEGIN IMMEDIATE');
-      try {
-        const result = await fn(executor);
-        native.exec('COMMIT');
-        return result;
-      } catch (err) {
-        native.exec('ROLLBACK');
-        throw err;
-      }
-    },
-  };
-}
+import { createNodeSqliteAdapter } from './helpers/nodeSqlite';
 
 describe('Real SQLite Repositories & Durable Sync Outbox', () => {
   let db: SqlDatabase;

@@ -92,9 +92,10 @@ export class SyncService {
         }
         await this.syncRepo.setMetadata('last_sync_at', response.serverTime, nowIso);
       } catch (err) {
-        // Do NOT retry permanent 4xx errors infinitely (except 408/429).
+        // Drop only batches the server says are malformed. Auth, routing, throttling and server
+        // errors can recover, and dropping them would lose player history.
         const isPermanentClientError =
-          err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 429 && err.status !== 401;
+          err instanceof ApiError && (err.status === 400 || err.status === 413 || err.status === 422);
         const message = err instanceof Error ? err.message : 'Network error';
 
         for (const evt of pending) {
