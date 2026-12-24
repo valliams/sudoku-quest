@@ -1,0 +1,28 @@
+{
+  "cli": {
+    "version": ">= 14.0.0"
+  },
+  "build": {
+    "development": {
+      "developmentClient": true,
+      "distribution": "internal",
+      "env": {
+        "EXPO_PUBLIC_ADMOB_ANDROID_REWARDED_UNIT_ID": "ca-app-pub-3940256099942544/5224354917",
+        "EXPO_PUBLIC_ADMOB_IOS_REWARDED_UNIT_ID": "ca-app-pub-3940256099942544/1712485313"
+      }
+    },
+    "staging": {
+      "distribution": "internal",
+      "env": {
+        "EXPO_PUBLIC_ADMOB_ANDROID_REWARDED_UNIT_ID": "ca-app-pub-3940256099942544/5224354917",
+        "EXPO_PUBLIC_ADMOB_IOS_REWARDED_UNIT_ID": "ca-app-pub-3940256099942544/1712485313"
+      }
+    },
+    "production": {
+      "autoIncrement": true
+    }
+  },
+  "submit": {
+    "production": {}
+  }
+}

@@ -1,0 +1,37 @@
+# Dependencies
+node_modules/
+.pnp/
+.pnp.js
+
+# Expo / React Native
+mobile/.expo/
+mobile/dist/
+mobile/web-build/
+mobile/ios/
+mobile/android/
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+*.orig.*
+
+# Backend build
+backend/dist/
+
+# Environment files
+.env
+.env.local
+.env.*.local
+backend/.env
+mobile/.env
+
+# Logs and coverage
+*.log
+coverage/
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
