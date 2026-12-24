@@ -199,8 +199,8 @@ export class InMemoryStore implements DataStore {
       rejectionCode: null,
     });
 
-    if (params.gameRecord && !this.gameRecords.has(params.gameRecord.sourceEventId)) {
-      this.gameRecords.set(params.gameRecord.sourceEventId, {
+    if (params.gameRecord && !this.gameRecords.has(params.gameRecord.id)) {
+      this.gameRecords.set(params.gameRecord.id, {
         ...params.gameRecord,
         createdAt: params.nowIso,
       });

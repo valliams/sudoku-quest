@@ -23,6 +23,8 @@ export const Errors = {
     new AppError(400, code, message, details),
   tooManyRequests: (message = 'Too many requests. Please slow down.') =>
     new AppError(429, 'RATE_LIMITED', message),
+  unavailable: (code: string, message: string) =>
+    new AppError(503, code, message),
   internal: (message = 'Internal server error.') =>
     new AppError(500, 'INTERNAL_ERROR', message),
 };

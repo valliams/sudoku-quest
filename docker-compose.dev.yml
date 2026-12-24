@@ -1,0 +1,16 @@
+# Local development: no TLS certificates, no backend/.env and no secrets required.
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
+# API: http://localhost:3000   PostgreSQL: localhost:5432
+services:
+  postgres:
+    ports:
+      - "127.0.0.1:5432:5432"
+
+  api:
+    environment:
+      NODE_ENV: development
+    ports:
+      - "127.0.0.1:3000:3000"
+
+  nginx:
+    profiles: ["production"]

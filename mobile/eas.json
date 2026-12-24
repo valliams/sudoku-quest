@@ -4,11 +4,17 @@
   },
   "build": {
     "development": {
-      "developmentClient": true,
       "distribution": "internal",
       "env": {
         "EXPO_PUBLIC_ADMOB_ANDROID_REWARDED_UNIT_ID": "ca-app-pub-3940256099942544/5224354917",
         "EXPO_PUBLIC_ADMOB_IOS_REWARDED_UNIT_ID": "ca-app-pub-3940256099942544/1712485313"
+      },
+      "android": {
+        "gradleCommand": ":app:assembleDebug"
+      },
+      "ios": {
+        "simulator": true,
+        "buildConfiguration": "Debug"
       }
     },
     "staging": {

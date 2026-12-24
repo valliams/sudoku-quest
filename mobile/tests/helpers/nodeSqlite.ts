@@ -1,3 +1,4 @@
+/// <reference types="node" />
 import { DatabaseSync } from 'node:sqlite';
 import type { SqlDatabase, SqlExecutor, SqlParam } from '../../src/data/sqlite/database';
 

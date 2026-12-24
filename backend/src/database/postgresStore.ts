@@ -16,6 +16,10 @@ import type {
 
 const { Pool } = pg;
 
+const UNIQUE_VIOLATION = '23505';
+
+type NewIdentity = Parameters<DataStore['findOrCreatePlayerByIdentity']>[0];
+
 function toIso(val: unknown): string {
   if (val instanceof Date) return val.toISOString();
   return String(val);
@@ -119,8 +123,10 @@ function mapLedger(row: Record<string, unknown>): ProgressionLedgerEntry {
 export class PostgresStore implements DataStore {
   public readonly pool: pg.Pool;
 
-  constructor(databaseUrl: string) {
-    this.pool = new Pool({ connectionString: databaseUrl, max: 15 });
+  constructor(databaseUrl: string, onIdleError: (err: Error) => void = () => undefined) {
+    this.pool = new Pool({ connectionString: databaseUrl, max: 15, connectionTimeoutMillis: 5000 });
+    // Without a listener, a database restart would crash the whole process. The pool reconnects.
+    this.pool.on('error', onIdleError);
   }
 
   async close(): Promise<void> {
@@ -139,20 +145,24 @@ export class PostgresStore implements DataStore {
       await client.query('COMMIT');
       return res;
     } catch (err) {
-      await client.query('ROLLBACK');
+      await client.query('ROLLBACK').catch(() => undefined); // Keep the original error.
       throw err;
     } finally {
       client.release();
     }
   }
 
-  async findOrCreatePlayerByIdentity(params: {
-    provider: AuthProvider;
-    providerSubject: string;
-    email: string | null;
-    displayName: string | null;
-    nowIso: string;
-  }) {
+  async findOrCreatePlayerByIdentity(params: NewIdentity) {
+    try {
+      return await this.findOrCreatePlayer(params);
+    } catch (err) {
+      // Two simultaneous first sign-ins: the other one created the player, so read it.
+      if ((err as { code?: string }).code !== UNIQUE_VIOLATION) throw err;
+      return this.findOrCreatePlayer(params);
+    }
+  }
+
+  private findOrCreatePlayer(params: NewIdentity) {
     return this.withTx(async (client) => {
       const existing = await client.query(
         `SELECT * FROM auth_identities WHERE provider = $1 AND provider_subject = $2`,
@@ -320,20 +330,10 @@ export class PostgresStore implements DataStore {
     freeHintGameId?: string;
   }) {
     return this.withTx(async (client) => {
-      const existing = await client.query(
-        `SELECT seq, player_id FROM sync_events WHERE event_id = $1`,
-        [params.event.eventId],
-      );
-      if (existing.rows[0]) {
-        if (String(existing.rows[0]['player_id']) !== params.event.playerId) {
-          return { status: 'rejected' as const, rejectionCode: 'OWNERSHIP_CONFLICT', seq: 0 };
-        }
-        return { status: 'duplicate' as const, seq: Number(existing.rows[0]['seq']) };
-      }
-
       const inserted = await client.query(
         `INSERT INTO sync_events (event_id, player_id, event_type, schema_version, payload, client_created_at, received_at, processing_status)
          VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, 'accepted')
+         ON CONFLICT (event_id) DO NOTHING
          RETURNING seq`,
         [
           params.event.eventId,
@@ -345,7 +345,17 @@ export class PostgresStore implements DataStore {
           params.nowIso,
         ],
       );
-      const seq = Number(inserted.rows[0]!['seq']);
+      if (!inserted.rows[0]) {
+        const existing = await client.query(
+          `SELECT seq, player_id FROM sync_events WHERE event_id = $1`,
+          [params.event.eventId],
+        );
+        if (String(existing.rows[0]!['player_id']) !== params.event.playerId) {
+          return { status: 'rejected' as const, rejectionCode: 'OWNERSHIP_CONFLICT', seq: 0 };
+        }
+        return { status: 'duplicate' as const, seq: Number(existing.rows[0]!['seq']) };
+      }
+      const seq = Number(inserted.rows[0]['seq']);
 
       if (params.gameRecord) {
         const g = params.gameRecord;
@@ -354,7 +364,7 @@ export class PostgresStore implements DataStore {
             id, player_id, source_event_id, puzzle_id, difficulty, outcome,
             duration_seconds, mistakes, hints_used, is_daily_challenge, started_at, ended_at, created_at
           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
-          ON CONFLICT (source_event_id) DO NOTHING`,
+          ON CONFLICT DO NOTHING`,
           [
             g.id,
             g.playerId,

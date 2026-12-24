@@ -1,12 +1,13 @@
 import '../src/shared/installCrypto';
 import React, { useEffect } from 'react';
-import { Appearance, AppState, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Appearance, AppState, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Stack, type ErrorBoundaryProps } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useFonts } from 'expo-font';
 import { useGameStore } from '../src/state/gameStore';
+import { DialogHost } from '../src/shared/dialog';
 import { useAppTheme } from '../src/shared/useAppTheme';
 
 void SplashScreen.preventAutoHideAsync();
@@ -52,6 +53,7 @@ export default function RootLayout() {
 
   // Alerts, keyboards and other system UI follow the theme chosen in the app.
   useEffect(() => {
+    if (Platform.OS === 'web') return; // Not available in browsers.
     Appearance.setColorScheme(themePreference === 'system' ? 'auto' : themePreference);
   }, [themePreference]);
 
@@ -86,6 +88,7 @@ export default function RootLayout() {
         <Stack.Screen name="settings" options={{ title: 'Settings' }} />
         <Stack.Screen name="+not-found" options={{ title: 'Not Found' }} />
       </Stack>
+      <DialogHost />
     </>
   );
 }

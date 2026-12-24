@@ -1,7 +1,6 @@
 import React, { useCallback, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   Image,
   Modal,
   Pressable,
@@ -23,6 +22,7 @@ import { ACHIEVEMENT_CATALOG } from '../../src/domain/progression/achievements';
 import { utcDateString } from '../../src/domain/gameplay/hintMachine';
 import { getDailyStatus, useGameStore } from '../../src/state/gameStore';
 import { DIFFICULTY_LABELS } from '../../src/shared/difficulty';
+import { showDialog } from '../../src/shared/dialog';
 import { useAppTheme } from '../../src/shared/useAppTheme';
 import { formatDayLabel, formatDuration } from '../../src/shared/utils';
 
@@ -95,7 +95,7 @@ export default function HomeScreen() {
     if (await start()) router.push('/game');
     else {
       const error = useGameStore.getState().lastError;
-      if (error) Alert.alert('Could not start the puzzle', error);
+      if (error) showDialog('Could not start the puzzle', error);
     }
   };
 
@@ -110,7 +110,7 @@ export default function HomeScreen() {
       void play(() => startNewGame(difficulty));
       return;
     }
-    Alert.alert(
+    showDialog(
       'Start a new game?',
       `Your unfinished ${DIFFICULTY_LABELS[regularGame.difficulty]} game will be ended.`,
       [
@@ -128,7 +128,7 @@ export default function HomeScreen() {
   const handleDaily = () => {
     if (loading) return;
     if (dailyStatus === 'completed') {
-      Alert.alert('Daily challenge solved', 'Nice work! A new challenge arrives at 00:00 UTC.');
+      showDialog('Daily challenge solved', 'Nice work! A new challenge arrives at 00:00 UTC.');
       return;
     }
     void play(startDailyChallenge);

@@ -24,7 +24,7 @@ export function decodeCursor(cursor: string | undefined): number {
   try {
     const raw = Buffer.from(cursor, 'base64url').toString('utf8');
     const n = Number(raw);
-    return Number.isInteger(n) && n >= 0 ? n : 0;
+    return Number.isSafeInteger(n) && n >= 0 ? n : 0;
   } catch {
     return 0;
   }
