@@ -433,6 +433,10 @@ export class InMemoryStore implements DataStore {
     return { outcome: 'consumed' as const };
   }
 
+  async listAvailableHintCredits(playerId: string) {
+    return Array.from(this.hintCredits.values()).filter((c) => c.playerId === playerId && c.consumedAt === null);
+  }
+
   async countAvailableHintCredits(playerId: string) {
     return Array.from(this.hintCredits.values()).filter(
       (c) => c.playerId === playerId && c.consumedAt === null,

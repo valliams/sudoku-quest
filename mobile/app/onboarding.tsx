@@ -27,6 +27,11 @@ const RULES = [
     body: 'Stuck? A hint places one digit and explains the logic behind it.',
   },
   {
+    emoji: '🔓',
+    title: 'Level up to unlock harder puzzles',
+    body: 'You start with Easy. Solving puzzles earns XP, and new levels open Medium, Hard, Expert, and Master.',
+  },
+  {
     emoji: '✈️',
     title: 'Play anywhere',
     body: 'No account and no connection needed. Your progress is saved on this device as you play.',

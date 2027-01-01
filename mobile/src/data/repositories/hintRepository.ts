@@ -161,6 +161,24 @@ export class HintRepository {
     );
   }
 
+  /**
+   * Makes the unused credits match the server's list, so that hints earned or spent on another
+   * device show up here. Credits already spent on this device are never brought back.
+   */
+  async replaceAvailableCredits(credits: readonly { id: string; grantedAt: string }[]): Promise<void> {
+    await this.db.withTransactionAsync(async (tx) => {
+      await tx.runAsync('DELETE FROM local_reward_credits WHERE consumed_at IS NULL');
+      for (const { id, grantedAt } of credits) {
+        // Coupon credits have no reward session; the column is required and unique.
+        await tx.runAsync(
+          `INSERT OR IGNORE INTO local_reward_credits (credit_id, reward_session_id, granted_at, consumed_at, consumed_by_event_id)
+           VALUES (?, ?, ?, NULL, NULL)`,
+          [id, id, grantedAt],
+        );
+      }
+    });
+  }
+
   async getAvailableCredits(): Promise<LocalRewardCredit[]> {
     const rows = await this.db.getAllAsync<RewardCreditRow>(
       `SELECT * FROM local_reward_credits WHERE consumed_at IS NULL ORDER BY granted_at ASC`,

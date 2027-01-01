@@ -110,6 +110,7 @@ export function injectRequest(app: Express) {
   return {
     get: (url: string, headers?: Record<string, string>) => send('GET', url, { headers }),
     post: (url: string, body?: unknown, headers?: Record<string, string>) => send('POST', url, { body, headers }),
+    put: (url: string, body?: unknown, headers?: Record<string, string>) => send('PUT', url, { body, headers }),
     delete: (url: string, headers?: Record<string, string>) => send('DELETE', url, { headers }),
   };
 }

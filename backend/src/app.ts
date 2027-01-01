@@ -17,6 +17,9 @@ import { attachRequestId, errorHandler, requireAuth, signAccessToken } from './m
 import { buildEntitlementWindow, type Clock, systemClock, utcDateString } from './shared/clock/clock.js';
 import { Errors } from './shared/errors/appError.js';
 import { decodeCursor, encodeCursor, generateOpaqueToken, sha256Hex } from './shared/idempotency/crypto.js';
+import type { LeaderboardStore } from './modules/leaderboard/leaderboardStore.js';
+import { VoucherCipher } from './modules/leaderboard/vouchers.js';
+import { createLeaderboardRouter } from './modules/leaderboard/routes.js';
 import { createLogger, type Logger } from './shared/logging/logger.js';
 import { deriveServerStatistics, deterministicUuidFromKey, getDailyChallengeDescriptor } from './modules/domainHelpers.js';
 
@@ -25,6 +28,8 @@ export interface AppDependencies {
   store: DataStore;
   identityVerifier: IdentityTokenVerifier;
   admobKeyProvider: AdmobKeyProvider;
+  /** Without it the leaderboard endpoints do not exist. */
+  leaderboard?: LeaderboardStore;
   clock?: Clock;
   logger?: Logger;
 }
@@ -116,7 +121,7 @@ const guestLinkSchema = z.object({
 });
 
 export function createApp(deps: AppDependencies) {
-  const { config, store, identityVerifier, admobKeyProvider } = deps;
+  const { config, store, identityVerifier, admobKeyProvider, leaderboard } = deps;
   const clock = deps.clock ?? systemClock;
   const logger = deps.logger ?? createLogger(config.logLevel);
 
@@ -384,6 +389,16 @@ export function createApp(deps: AppDependencies) {
         });
       }
 
+      const gameAccepted = results.some(
+        (r, i) => r.status === 'accepted' && body.data.events[i]!.eventType === 'game_completed',
+      );
+      if (leaderboard && gameAccepted) {
+        // Someone who plays without opening the leaderboard still gets ranked. Never fails the sync.
+        await leaderboard.ensurePlaced(playerId, clock.now()).catch((err: unknown) => {
+          logger.warn({ errMessage: err instanceof Error ? err.message : String(err) }, 'Leaderboard placement failed');
+        });
+      }
+
       const cursor = await store.getSyncCursor(playerId);
       res.json({
         results,
@@ -422,11 +437,12 @@ export function createApp(deps: AppDependencies) {
       const now = clock.now();
       const window = buildEntitlementWindow(now);
       const freeHintAvailable = await store.isDailyFreeHintAvailable(req.playerId!, window.entitlementDate);
-      const availableCredits = await store.countAvailableHintCredits(req.playerId!);
+      const credits = await store.listAvailableHintCredits(req.playerId!);
       res.json({
         ...window,
         freeHintAvailable,
-        availableCredits,
+        availableCredits: credits.length,
+        credits: credits.map(({ id, grantedAt }) => ({ id, grantedAt })),
       });
     }),
   );
@@ -691,6 +707,11 @@ export function createApp(deps: AppDependencies) {
       });
     }),
   );
+
+  if (leaderboard) {
+    const voucherCipher = config.voucherKey ? new VoucherCipher(config.voucherKey) : null;
+    api.use(createLeaderboardRouter({ leaderboard, clock, auth, limiter: syncLimiter, voucherCipher }));
+  }
 
   // ---- Daily Challenge Metadata (public) ----
   api.get('/challenges/daily', (_req, res) => {

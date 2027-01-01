@@ -109,6 +109,21 @@ function mapCompletedRow(row: CompletedGameRow): CompletedGameSummary {
   };
 }
 
+function toSyncPayload(game: CompletedGameSummary): Record<string, unknown> {
+  return {
+    gameId: game.id,
+    puzzleId: game.puzzleId,
+    difficulty: game.difficulty,
+    outcome: game.outcome,
+    durationSeconds: game.durationSeconds,
+    mistakes: game.mistakes,
+    hintsUsed: game.hintsUsed,
+    isDailyChallenge: game.isDailyChallenge ?? false,
+    startedAt: game.startedAt,
+    endedAt: game.endedAt,
+  };
+}
+
 export class GameRepository {
   constructor(private readonly db: SqlDatabase) {}
 
@@ -270,18 +285,7 @@ export class GameRepository {
       resultEventId,
     };
 
-    const syncPayload = {
-      gameId: summary.id,
-      puzzleId: summary.puzzleId,
-      difficulty: summary.difficulty,
-      outcome: summary.outcome,
-      durationSeconds: summary.durationSeconds,
-      mistakes: summary.mistakes,
-      hintsUsed: summary.hintsUsed,
-      isDailyChallenge: summary.isDailyChallenge ?? false,
-      startedAt: summary.startedAt,
-      endedAt: summary.endedAt,
-    };
+    const syncPayload = toSyncPayload(summary);
 
     await this.saveActiveGame(terminalState, tx);
 
@@ -311,29 +315,51 @@ export class GameRepository {
       [resultEventId, state.id, 'game_completed', JSON.stringify(syncPayload), endedAt],
     );
 
-    await tx.runAsync(
-      `INSERT OR IGNORE INTO sync_outbox (event_id, event_type, schema_version, payload_json, created_at, status)
-       VALUES (?, ?, 1, ?, ?, 'pending')`,
-      [resultEventId, 'game_completed', JSON.stringify(syncPayload), endedAt],
-    );
-
-    if (outcome === 'completed' && xpEventId) {
-      const xp = calculateGameXp(summary);
-      if (xp > 0) {
-        await tx.runAsync(
-          `INSERT OR IGNORE INTO sync_outbox (event_id, event_type, schema_version, payload_json, created_at, status)
-           VALUES (?, ?, 1, ?, ?, 'pending')`,
-          [
-            xpEventId,
-            'xp_earned',
-            JSON.stringify({ gameId: summary.id, amount: xp, difficulty: summary.difficulty }),
-            endedAt,
-          ],
-        );
-      }
-    }
-
+    await this.enqueueResult(tx, summary, xpEventId);
     return summary;
+  }
+
+  private async enqueueResult(
+    tx: SqlExecutor,
+    summary: CompletedGameSummary,
+    xpEventId: string | undefined,
+  ): Promise<void> {
+    const enqueue = (eventId: string, eventType: string, payload: Record<string, unknown>) =>
+      tx.runAsync(
+        `INSERT OR IGNORE INTO sync_outbox (event_id, event_type, schema_version, payload_json, created_at, status)
+         VALUES (?, ?, 1, ?, ?, 'pending')`,
+        [eventId, eventType, JSON.stringify(payload), summary.endedAt],
+      );
+    await enqueue(summary.resultEventId, 'game_completed', toSyncPayload(summary));
+    const xp = summary.outcome === 'completed' ? calculateGameXp(summary) : 0;
+    if (xpEventId && xp > 0) {
+      await enqueue(xpEventId, 'xp_earned', { gameId: summary.id, amount: xp, difficulty: summary.difficulty });
+    }
+  }
+
+  /**
+   * After the cloud account is deleted: forgets the account but keeps the whole history here,
+   * queued so that it is uploaded in full if the player links another account later.
+   */
+  async detachFromDeletedAccount(generateId: () => string, todayUtc: string): Promise<void> {
+    await this.db.withTransactionAsync(async (tx) => {
+      await tx.runAsync(
+        `DELETE FROM sync_metadata WHERE key IN ('last_account_id', 'sync_cursor', 'last_sync_at')`,
+      );
+      await tx.runAsync('DELETE FROM local_reward_credits');
+      await tx.runAsync('DELETE FROM hint_entitlement_cache');
+      // Today's hint usage is sent again too, so a new account does not refill it.
+      await tx.runAsync(
+        `DELETE FROM sync_outbox
+         WHERE NOT (event_type = 'free_hint_used' AND json_extract(payload_json, '$.entitlementDate') >= ?)`,
+        [todayUtc],
+      );
+      await tx.runAsync(
+        `UPDATE sync_outbox SET status = 'pending', attempts = 0, next_attempt_at = NULL, acknowledged_at = NULL`,
+      );
+      const rows = await tx.getAllAsync<CompletedGameRow>('SELECT * FROM completed_games');
+      for (const row of rows) await this.enqueueResult(tx, mapCompletedRow(row), generateId());
+    });
   }
 
   /** Full history: XP, levels and achievements are derived from it, so it must not be truncated. */
@@ -358,6 +384,8 @@ export class GameRepository {
         [todayUtc],
       );
       await tx.runAsync('DELETE FROM sync_outbox');
+      // Signing in to the same account again then restores its games from the start.
+      await tx.runAsync(`DELETE FROM sync_metadata WHERE key IN ('sync_cursor', 'last_sync_at')`);
     });
   }
 }

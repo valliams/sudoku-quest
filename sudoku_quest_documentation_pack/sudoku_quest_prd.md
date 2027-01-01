@@ -18,7 +18,7 @@ The game has five difficulty levels (Easy, Medium, Hard, Expert, Master), a stri
 | Monetization | Core game free; one free hint per day; further hints require a successfully completed and server-verified rewarded ad |
 | Ads | Rewarded video only at the hint gate; no banner/interstitial ads in the agreed model |
 | Lives | Three lives per game; third incorrect committed value ends the run |
-| Difficulty | Easy, Medium, Hard, Expert, Master |
+| Difficulty | Easy, Medium, Hard, Expert, Master; unlocked at player levels 1, 3, 5, 9, 15 (daily challenges exempt) |
 | Local persistence | SQLite |
 | Server database | PostgreSQL |
 | Backend | Node.js + Express + TypeScript |
@@ -37,7 +37,7 @@ The game has five difficulty levels (Easy, Medium, Hard, Expert, Master), a stri
 ## 4. Non-goals
 - Paid rides, subscriptions, paid hints, or in-app purchases in this release.
 - Banner or interstitial advertising.
-- Multiplayer, social feeds, public leaderboards, chat, or user-generated puzzles.
+- Multiplayer, social feeds, chat, or user-generated puzzles. (Leaderboards are in scope: see 6.8.)
 - Server-side gameplay or a requirement to contact the server for every move.
 - Centralized puzzle generation as a backend dependency.
 - Storing or transmitting every keystroke or full solution when not required for sync or validation.
@@ -127,6 +127,15 @@ The game has five difficulty levels (Easy, Medium, Hard, Expert, Master), a stri
 - Support system/light/dark theme, sound/haptics, highlighting, accessibility, and confirmed data reset.
 - Optional reminders only after opt-in.
 - Clearly distinguish local-only guest statistics from cloud-backed signed-in statistics where relevant.
+
+### 6.8 Leaderboards and coupons
+- Joining is optional, needs an account, and shows only a generated nickname and trophies to others.
+- Trophies are calculated by the server from synced wins: Easy 10, Medium 20, Hard 35, Expert 55, Master 80; +5 flawless, +5 no hints, +10 daily challenge. A puzzle counts once; wins under 30 seconds or dated in the future earn nothing.
+- Weekly leaderboard: groups of up to 100, reshuffled randomly every Monday 00:00 UTC. Newcomers join a random group with space.
+- Monthly leaderboard: per district (India at launch), only for players who choose to share their location. The app sends the position rounded to about 1 km; the server stores only the district and deletes it when sharing stops. One district per month.
+- Winners (top 3 with at least one trophy) are fixed 6 hours after the period ends, so late offline results count. On equal trophies, whoever reached them first is ahead.
+- Weekly winners get a normal coupon, monthly winners a premium coupon. While the stock lasts, and if at least 10 players on the board have trophies, a coupon is worth a gift voucher; otherwise it is worth extra hints (3, 2, 1 or 10, 6, 3).
+- Vouchers go to the winners with the most trophies first, never at random. An operator approves each one before the code is shown.
 
 ## 7. Offline and synchronization behaviour
 - SQLite is the immediate source of truth for active gameplay and local UI.

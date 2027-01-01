@@ -243,3 +243,11 @@ Choose one canonical entitlement timezone before launch. Recommended simplest po
 
 ## 6. Retention and privacy
 Define retention for raw sync events, reward callback payload hashes, security logs, and deleted accounts. Do not retain full ad callback query strings longer than operationally required. Encrypt backups and restrict database access.
+
+## Leaderboards (migration `003_leaderboards.sql`)
+- `game_records.trophies` — decided by the server when the game is recorded.
+- `leaderboard_profiles` — generated nickname, membership, and the district while it is shared.
+- `leaderboard_periods` — opened weeks and months, and when their winners were fixed.
+- `weekly_group_members`, `monthly_region_members` — who competes on which board.
+- `coupons` — at most one per player and period. Redeeming adds rows to `hint_credits` with `source = 'coupon'`.
+- `vouchers` (migration `004_districts_and_vouchers.sql`) — gift voucher codes, encrypted, and the coupon each one is reserved for.

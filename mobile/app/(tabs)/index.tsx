@@ -17,7 +17,13 @@ import {
   BASE_XP_BY_DIFFICULTY,
   computeLevelProgress,
   DAILY_CHALLENGE_BONUS_XP,
+  xpForLevel,
 } from '../../src/domain/progression/xp';
+import {
+  isDifficultyUnlocked,
+  resolvePlayableDifficulty,
+  UNLOCK_LEVEL_BY_DIFFICULTY,
+} from '../../src/domain/progression/unlocks';
 import { ACHIEVEMENT_CATALOG } from '../../src/domain/progression/achievements';
 import { utcDateString } from '../../src/domain/gameplay/hintMachine';
 import { getDailyStatus, useGameStore } from '../../src/state/gameStore';
@@ -83,6 +89,14 @@ export default function HomeScreen() {
 
   const levelInfo = computeLevelProgress(statistics.totalXp);
   const xpRemaining = Math.max(0, levelInfo.nextLevelXp - levelInfo.currentLevelXp);
+  const nextUnlock = DIFFICULTIES.find((d) => !isDifficultyUnlocked(d, levelInfo.level));
+  const nextUnlockText = !nextUnlock
+    ? ''
+    : UNLOCK_LEVEL_BY_DIFFICULTY[nextUnlock] === levelInfo.level + 1
+      ? ` · Unlocks ${DIFFICULTY_LABELS[nextUnlock]}`
+      : ` · ${DIFFICULTY_LABELS[nextUnlock]} at Level ${UNLOCK_LEVEL_BY_DIFFICULTY[nextUnlock]}`;
+  const quickDifficulty = resolvePlayableDifficulty('medium', levelInfo.level);
+  const masterUnlocked = isDifficultyUnlocked('master', levelInfo.level);
   const progressPct = Math.round(levelInfo.progressRatio * 100);
 
   const today = utcDateString();
@@ -106,6 +120,15 @@ export default function HomeScreen() {
   const handleSelectDifficulty = (difficulty: Difficulty) => {
     setPickerVisible(false);
     if (loading) return;
+    if (!isDifficultyUnlocked(difficulty, levelInfo.level)) {
+      const unlockLevel = UNLOCK_LEVEL_BY_DIFFICULTY[difficulty];
+      const xpNeeded = xpForLevel(unlockLevel) - levelInfo.totalXp;
+      showDialog(
+        `${DIFFICULTY_LABELS[difficulty]} is locked`,
+        `Reach Level ${unlockLevel} to unlock it. You are at Level ${levelInfo.level} with ${xpNeeded.toLocaleString()} XP to go.`,
+      );
+      return;
+    }
     if (!regularGame) {
       void play(() => startNewGame(difficulty));
       return;
@@ -244,9 +267,9 @@ export default function HomeScreen() {
 
             {/* Card 2: Quick Quest */}
             <Pressable
-              onPress={() => handleSelectDifficulty('medium')}
+              onPress={() => handleSelectDifficulty(quickDifficulty)}
               accessibilityRole="button"
-              accessibilityLabel="Quick quest, Medium, play"
+              accessibilityLabel={`Quick quest, ${DIFFICULTY_LABELS[quickDifficulty]}, play`}
               style={({ pressed }) => [
                 styles.heroCard,
                 {
@@ -258,12 +281,12 @@ export default function HomeScreen() {
               <View style={[styles.cardGlowTop, { backgroundColor: 'rgba(255,255,255,0.18)' }]} />
               <View style={styles.cardTopMeta}>
                 <View style={styles.cardTimeChip}>
-                  <Text style={styles.cardTimeText}>+{BASE_XP_BY_DIFFICULTY.medium} XP</Text>
+                  <Text style={styles.cardTimeText}>+{BASE_XP_BY_DIFFICULTY[quickDifficulty]} XP</Text>
                 </View>
               </View>
               <Text style={styles.cardHeroEmoji}>⚡</Text>
               <Text style={styles.cardKicker}>QUICK QUEST</Text>
-              <Text style={styles.cardTitle}>Medium Run</Text>
+              <Text style={styles.cardTitle}>{DIFFICULTY_LABELS[quickDifficulty]} Run</Text>
               <View style={styles.cardPlayPill}>
                 <Text style={[styles.cardPlayText, { color: '#C26D10' }]}>Play</Text>
               </View>
@@ -273,7 +296,11 @@ export default function HomeScreen() {
             <Pressable
               onPress={() => handleSelectDifficulty('master')}
               accessibilityRole="button"
-              accessibilityLabel="Master quest, play"
+              accessibilityLabel={
+                masterUnlocked
+                  ? 'Master quest, play'
+                  : `Master quest, locked, unlocks at Level ${UNLOCK_LEVEL_BY_DIFFICULTY.master}`
+              }
               style={({ pressed }) => [
                 styles.heroCard,
                 {
@@ -292,7 +319,9 @@ export default function HomeScreen() {
               <Text style={styles.cardKicker}>MASTER QUEST</Text>
               <Text style={styles.cardTitle}>Peak Logic</Text>
               <View style={styles.cardPlayPill}>
-                <Text style={[styles.cardPlayText, { color: '#6D28D9' }]}>Play</Text>
+                <Text style={[styles.cardPlayText, { color: '#6D28D9' }]}>
+                  {masterUnlocked ? 'Play' : `🔒 Level ${UNLOCK_LEVEL_BY_DIFFICULTY.master}`}
+                </Text>
               </View>
             </Pressable>
           </ScrollView>
@@ -324,6 +353,7 @@ export default function HomeScreen() {
             </View>
             <Text style={[styles.heroProgressCaption, { color: theme.textMuted }]}>
               {xpRemaining} XP to Level {levelInfo.level + 1}
+              {nextUnlockText}
             </Text>
           </View>
 
@@ -423,12 +453,17 @@ export default function HomeScreen() {
             <View style={styles.sheetList}>
               {DIFFICULTIES.map((d) => {
                 const meta = DIFFICULTY_META[d];
+                const unlocked = isDifficultyUnlocked(d, levelInfo.level);
+                const desc = unlocked
+                  ? meta.desc
+                  : `Unlocks at Level ${UNLOCK_LEVEL_BY_DIFFICULTY[d]}`;
                 return (
                   <Pressable
                     key={d}
                     onPress={() => handleSelectDifficulty(d)}
+                    disabled={!unlocked}
                     accessibilityRole="button"
-                    accessibilityLabel={`${DIFFICULTY_LABELS[d]}, ${DIFFICULTY_META[d].desc}, ${BASE_XP_BY_DIFFICULTY[d]} XP`}
+                    accessibilityLabel={`${DIFFICULTY_LABELS[d]}, ${unlocked ? '' : 'locked, '}${desc}, ${BASE_XP_BY_DIFFICULTY[d]} XP`}
                     style={({ pressed }) => [
                       styles.sheetRow,
                       {
@@ -438,17 +473,27 @@ export default function HomeScreen() {
                     ]}
                   >
                     <View style={styles.sheetRowLeft}>
-                      <Text style={styles.sheetEmoji}>{meta.emoji}</Text>
+                      <Text style={styles.sheetEmoji}>{unlocked ? meta.emoji : '🔒'}</Text>
                       <View>
-                        <Text style={[styles.sheetRowTitle, { color: theme.accent }]}>
+                        <Text
+                          style={[
+                            styles.sheetRowTitle,
+                            { color: unlocked ? theme.accent : theme.textMuted },
+                          ]}
+                        >
                           {DIFFICULTY_LABELS[d]}
                         </Text>
                         <Text style={[styles.sheetRowSub, { color: theme.textMuted }]}>
-                          {meta.desc}
+                          {desc}
                         </Text>
                       </View>
                     </View>
-                    <Text style={[styles.sheetXp, { color: theme.textSecondary }]}>
+                    <Text
+                      style={[
+                        styles.sheetXp,
+                        { color: unlocked ? theme.textSecondary : theme.textMuted },
+                      ]}
+                    >
                       +{BASE_XP_BY_DIFFICULTY[d]} XP
                     </Text>
                   </Pressable>

@@ -18,7 +18,10 @@ import {
   calculateGameXp,
   computeLevelProgress,
   deriveStatistics,
+  difficultiesUnlockedBetween,
   evaluateUnlockedAchievements,
+  isDifficultyUnlocked,
+  resolvePlayableDifficulty,
 } from '../src/domain/progression';
 
 function wrongDigitFor(correct: number): Digit {
@@ -223,5 +226,21 @@ describe('Progression, XP, Streaks & Achievements', () => {
     expect(unlocked).toContain('pure_logic');
     expect(unlocked).toContain('streak_3');
     expect(unlocked).toContain('hard_conqueror');
+  });
+
+  it('unlocks difficulties by level', () => {
+    expect(isDifficultyUnlocked('easy', 1)).toBe(true);
+    expect(isDifficultyUnlocked('medium', 2)).toBe(false);
+    expect(isDifficultyUnlocked('medium', 3)).toBe(true);
+    expect(isDifficultyUnlocked('master', 14)).toBe(false);
+    expect(isDifficultyUnlocked('master', 15)).toBe(true);
+
+    expect(resolvePlayableDifficulty('expert', 1)).toBe('easy');
+    expect(resolvePlayableDifficulty('expert', 8)).toBe('hard');
+    expect(resolvePlayableDifficulty('medium', 9)).toBe('medium');
+
+    expect(difficultiesUnlockedBetween(1, 2)).toEqual([]);
+    expect(difficultiesUnlockedBetween(1, 5)).toEqual(['medium', 'hard']);
+    expect(difficultiesUnlockedBetween(5, 6)).toEqual([]);
   });
 });

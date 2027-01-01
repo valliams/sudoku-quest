@@ -49,6 +49,9 @@ export function HintModal({
       preview?.title === 'Fix Incorrect Cell'
         ? 'This corrects a wrong digit on your board.'
         : 'This places one digit for you and explains the logic behind it.';
+    if (status === 'reward_available') {
+      body += ` Extra hints left: ${hintGate.availableCredits}.`;
+    }
     primary = { label: 'Use Hint', onPress: onApplyHint };
   } else {
     title = "You've used today's hint";
