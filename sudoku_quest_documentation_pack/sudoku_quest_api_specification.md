@@ -185,3 +185,19 @@ Return canonical challenge date, puzzle ID, generator version, difficulty, and s
 - Use idempotency keys for reward-session creation/claim/consume where applicable.
 - Do not log credentials, raw identity tokens, full SSV URLs, or personal data not needed for diagnosis.
 - Document retention and deletion semantics.
+
+## Leaderboards and coupons
+All require authentication, and all but the voucher code answer with the resulting overview: `{ joined, nickname, weekly, region, monthly, coupons, voucherPrizes, serverTime }`. A board is `{ startsAt, endsAt, playerCount, entries: [{ rank, nickname, trophies, isMe }] }` with the first 100 players, plus the caller if ranked lower.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /leaderboards` | Overview; places a participant in this week's group |
+| `POST /leaderboards/membership` | Join |
+| `DELETE /leaderboards/membership` | Leave and delete the shared district |
+| `POST /leaderboards/nickname` | Generate a new nickname |
+| `PUT /leaderboards/region` | `{ "latitude": 13.08, "longitude": 80.27 }` — join the district leaderboard. Errors: `REGION_NOT_SUPPORTED`, `REGION_LOCKED` |
+| `DELETE /leaderboards/region` | Stop sharing and delete the district |
+| `POST /coupons/:id/redeem` | Turn a hint coupon into hint credits; idempotent |
+| `POST /coupons/:id/voucher` | `{ brand, value, code, pin, expiresOn }` of an approved voucher |
+
+`409 LEADERBOARD_NOT_JOINED` is returned for changes before joining. `GET /hints/entitlement` also returns `credits: [{ id, grantedAt }]`, the unused extra hints.

@@ -36,6 +36,11 @@ const envSchema = z.object({
   ADMOB_SSV_MAX_CLOCK_SKEW_SECONDS: z.coerce.number().int().min(30).max(3600).default(300),
   ADMOB_SSV_KEYS_CACHE_TTL_SECONDS: z.coerce.number().int().min(60).default(86400),
 
+  VOUCHER_ENCRYPTION_KEY: z
+    .string()
+    .regex(/^([0-9a-fA-F]{64})?$/, 'must be 64 hex characters (openssl rand -hex 32)')
+    .default(''),
+
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
   RATE_LIMIT_MAX_GENERAL: z.coerce.number().int().positive().default(120),
@@ -77,6 +82,8 @@ export interface AppConfig {
     ssvMaxClockSkewSeconds: number;
     keysCacheTtlSeconds: number;
   };
+  /** Null: no vouchers can be imported or shown, and coupons are worth hints. */
+  voucherKey: string | null;
   logLevel: string;
   rateLimits: {
     windowMs: number;
@@ -141,6 +148,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       ssvMaxClockSkewSeconds: parsed.ADMOB_SSV_MAX_CLOCK_SKEW_SECONDS,
       keysCacheTtlSeconds: parsed.ADMOB_SSV_KEYS_CACHE_TTL_SECONDS,
     },
+    voucherKey: parsed.VOUCHER_ENCRYPTION_KEY || null,
     logLevel: parsed.LOG_LEVEL,
     rateLimits: {
       windowMs: parsed.RATE_LIMIT_WINDOW_MS,

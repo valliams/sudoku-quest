@@ -27,8 +27,12 @@ import {
   type HintStep,
 } from '../domain/sudoku';
 import {
+  computeLevelProgress,
   deriveStatistics,
+  difficultiesUnlockedBetween,
   evaluateUnlockedAchievements,
+  isDifficultyUnlocked,
+  UNLOCK_LEVEL_BY_DIFFICULTY,
   type CompletedGameSummary,
   type PlayerStatistics,
 } from '../domain/progression';
@@ -37,9 +41,14 @@ import type { FinalizeGameParams } from '../data/repositories/gameRepository';
 import type { LocalPlayer } from '../data/repositories/playerRepository';
 import type { SqlExecutor } from '../data/sqlite/database';
 import { getAppContainer, type AppContainer } from '../app/container';
+import { DIFFICULTY_LABELS } from '../shared/difficulty';
+import type { ProviderCredential } from '../services/auth/types';
+import { signOutOfProvider } from '../services/auth/providerSession';
 import { generateUuid } from '../shared/utils';
 
 export type DigitResult = 'ok' | 'mistake' | 'completed' | 'failed' | 'ignored';
+/** `signed_out`: the account is linked, but the session ended and needs a new sign-in. */
+export type SyncStatus = 'idle' | 'syncing' | 'failed' | 'signed_out';
 export type DailyStatus = 'new' | 'in_progress' | 'completed';
 
 interface GameStoreState {
@@ -56,6 +65,8 @@ interface GameStoreState {
   unlockedAchievementIds: string[];
   /** Achievements earned by the game that just ended. */
   newAchievementIds: string[];
+  /** Difficulties unlocked by the game that just ended. */
+  newDifficulties: Difficulty[];
   selectedIndex: number | null;
   notesMode: boolean;
   hintGate: HintGateState;
@@ -65,6 +76,8 @@ interface GameStoreState {
   appliedHint: HintStep | null;
   hintBusy: boolean;
   pendingSyncCount: number;
+  syncStatus: SyncStatus;
+  lastSyncAt: string | null;
   /** Startup or puzzle generation failure. */
   lastError: string | null;
   /** The latest autosave failed, so progress may not survive a restart. */
@@ -74,6 +87,7 @@ interface GameStoreState {
   /** Reloads anything that changes with time (new UTC day) or outside the current screen. */
   refresh: () => Promise<void>;
   completeOnboarding: () => Promise<void>;
+  /** Fails with `lastError` if the player's level has not unlocked `difficulty` yet. */
   startNewGame: (difficulty: Difficulty) => Promise<boolean>;
   /** Opens today's challenge: resumes it, starts it, or returns false once it has been solved. */
   startDailyChallenge: () => Promise<boolean>;
@@ -94,7 +108,10 @@ interface GameStoreState {
   watchRewardedAdForHint: () => Promise<void>;
   updateSetting: <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => Promise<void>;
   resetLocalData: () => Promise<void>;
-  triggerSync: () => Promise<void>;
+  /** Does nothing for guests. `force` skips the retry delay after earlier failures. */
+  triggerSync: (force?: boolean) => Promise<void>;
+  /** Links this device to an account, uploads local progress and restores the account's games. */
+  signIn: (credential: ProviderCredential) => Promise<void>;
   signOut: () => Promise<void>;
   deleteCloudAccount: () => Promise<void>;
 }
@@ -157,16 +174,18 @@ export const useGameStore = create<GameStoreState>((set, get) => {
   });
 
   const loadProgress = async (c: AppContainer) => {
-    const [completedGames, inProgressGames, pendingSyncCount] = await Promise.all([
+    const [completedGames, inProgressGames, pendingSyncCount, lastSyncAt] = await Promise.all([
       c.gameRepo.listCompletedGames(),
       c.gameRepo.listInProgressGames(),
       c.syncRepo.countPending(),
+      c.syncRepo.getMetadata('last_sync_at'),
     ]);
     const statistics = deriveStatistics(completedGames);
     return {
       completedGames,
       inProgressGames,
       pendingSyncCount,
+      lastSyncAt,
       statistics,
       unlockedAchievementIds: evaluateUnlockedAchievements(statistics),
     };
@@ -183,10 +202,15 @@ export const useGameStore = create<GameStoreState>((set, get) => {
   /** Reloads derived data after a game ended and reports what it unlocked. */
   const onGameEnded = async (): Promise<void> => {
     const before = new Set(get().unlockedAchievementIds);
+    const levelBefore = computeLevelProgress(get().statistics.totalXp).level;
     const progress = await loadProgress(await getAppContainer());
     set({
       ...progress,
       newAchievementIds: progress.unlockedAchievementIds.filter((id) => !before.has(id)),
+      newDifficulties: difficultiesUnlockedBetween(
+        levelBefore,
+        computeLevelProgress(progress.statistics.totalXp).level,
+      ),
     });
     void get().triggerSync();
   };
@@ -199,6 +223,7 @@ export const useGameStore = create<GameStoreState>((set, get) => {
       pendingHintPreview: null,
       appliedHint: null,
       newAchievementIds: [],
+      newDifficulties: [],
     });
   };
 
@@ -235,6 +260,8 @@ export const useGameStore = create<GameStoreState>((set, get) => {
       await c.playerRepo.unlinkToGuest(player.id);
       set({ player: { ...player, cloudPlayerId: null, accountStatus: 'guest', displayName: null } });
     }
+    void signOutOfProvider();
+    set({ ...(await loadProgress(c)), syncStatus: 'idle' });
     set(await loadHintGate(c));
   };
 
@@ -249,6 +276,7 @@ export const useGameStore = create<GameStoreState>((set, get) => {
     statistics: deriveStatistics([]),
     unlockedAchievementIds: [],
     newAchievementIds: [],
+    newDifficulties: [],
     selectedIndex: null,
     notesMode: false,
     hintGate: createInitialHintGateState(),
@@ -257,6 +285,8 @@ export const useGameStore = create<GameStoreState>((set, get) => {
     appliedHint: null,
     hintBusy: false,
     pendingSyncCount: 0,
+    syncStatus: 'idle',
+    lastSyncAt: null,
     lastError: null,
     saveFailed: false,
 
@@ -292,7 +322,16 @@ export const useGameStore = create<GameStoreState>((set, get) => {
 
     completeOnboarding: () => get().updateSetting('onboardingCompleted', true),
 
-    startNewGame: (difficulty) => startGame(() => generatePuzzleAsync({ difficulty }), null),
+    startNewGame: async (difficulty) => {
+      const { level } = computeLevelProgress(get().statistics.totalXp);
+      if (!isDifficultyUnlocked(difficulty, level)) {
+        set({
+          lastError: `${DIFFICULTY_LABELS[difficulty]} unlocks at Level ${UNLOCK_LEVEL_BY_DIFFICULTY[difficulty]}.`,
+        });
+        return false;
+      }
+      return startGame(() => generatePuzzleAsync({ difficulty }), null);
+    },
 
     startDailyChallenge: async () => {
       const today = utcDateString();
@@ -500,29 +539,61 @@ export const useGameStore = create<GameStoreState>((set, get) => {
         pendingHintPreview: null,
         appliedHint: null,
         newAchievementIds: [],
+        newDifficulties: [],
       });
       await get().refresh();
     },
 
-    triggerSync: async () => {
+    triggerSync: async (force = false) => {
+      const isLinked = () => get().player?.accountStatus === 'linked';
       try {
         const c = await getAppContainer();
-        await c.syncService.flushOutbox();
-        set({ pendingSyncCount: await c.syncRepo.countPending() });
+        if (!isLinked()) {
+          set({ pendingSyncCount: await c.syncRepo.countPending() });
+          return;
+        }
+        set({ syncStatus: 'syncing' });
+        const { status } = await c.syncService.sync(force);
+        const progress = await loadProgress(c);
+        // The player may have signed out in the meantime.
+        set({ ...progress, syncStatus: status === 'synced' || !isLinked() ? 'idle' : status });
       } catch {
         // Background work: events stay in the outbox for the next attempt.
+        set({ syncStatus: isLinked() ? 'failed' : 'idle' });
       }
+    },
+
+    signIn: async ({ provider, identityToken, nonce, displayName }) => {
+      const { player } = get();
+      if (!player) throw new Error('The game has not finished loading.');
+      const c = await getAppContainer();
+      const session = await c.apiClient.exchangeProviderToken(provider, { identityToken, nonce });
+      await c.syncService.idle();
+      // Link before storing the tokens: nothing can sync until the local data is ready for the account.
+      await c.playerRepo.linkCloudAccount(
+        player.id,
+        session.player.id,
+        session.player.displayName ?? displayName ?? null,
+      );
+      await c.tokenStore.saveTokens(session);
+      set({ player: await c.playerRepo.getPlayer() });
+      await get().triggerSync(true);
+      set(await loadHintGate(c));
     },
 
     signOut: async () => {
       const c = await getAppContainer();
+      await get().triggerSync(true); // Back up the latest results while still signed in.
       await c.apiClient.logout();
+      await c.syncService.idle();
       await unlink(c);
     },
 
     deleteCloudAccount: async () => {
       const c = await getAppContainer();
       await c.apiClient.deleteAccount();
+      await c.syncService.idle();
+      await c.gameRepo.detachFromDeletedAccount(generateUuid, utcDateString());
       await unlink(c);
     },
   };

@@ -41,8 +41,62 @@ function mapOutboxRow(row: OutboxRow): OutboxEvent {
   };
 }
 
+export interface RemoteChange {
+  eventId: string;
+  eventType: string;
+  schemaVersion: number;
+  payload: Record<string, unknown>;
+}
+
+const isText = (v: unknown): v is string => typeof v === 'string' && v !== '';
+const isCount = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0;
+
 export class SyncRepository {
   constructor(private readonly db: SqlDatabase) {}
+
+  /**
+   * Adds games finished on other devices and moves the cursor in the same transaction. XP, levels
+   * and achievements are derived from the games, so no other event needs to be stored.
+   * Returns the number of games added; games already on this device are skipped.
+   */
+  async applyRemoteChanges(
+    changes: readonly RemoteChange[],
+    nextCursor: string,
+    nowIso: string,
+  ): Promise<number> {
+    return this.db.withTransactionAsync(async (tx) => {
+      let added = 0;
+      for (const { eventId, eventType, schemaVersion, payload: p } of changes) {
+        if (eventType !== 'game_completed' || schemaVersion !== 1) continue;
+        const { gameId, puzzleId, difficulty, outcome, startedAt, endedAt } = p;
+        const { durationSeconds, mistakes, hintsUsed } = p;
+        if (
+          !isText(gameId) || !isText(puzzleId) || !isText(difficulty) || !isText(outcome) ||
+          !isText(startedAt) || !isText(endedAt) ||
+          !isCount(durationSeconds) || !isCount(mistakes) || !isCount(hintsUsed)
+        ) {
+          continue;
+        }
+        const res = await tx.runAsync(
+          `INSERT OR IGNORE INTO completed_games (
+            id, puzzle_id, difficulty, outcome, duration_seconds, mistakes,
+            hints_used, is_daily_challenge, started_at, ended_at, result_event_id
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            gameId, puzzleId, difficulty, outcome, durationSeconds, mistakes,
+            hintsUsed, p.isDailyChallenge === true ? 1 : 0, startedAt, endedAt, eventId,
+          ],
+        );
+        added += res.changes;
+      }
+      await tx.runAsync(
+        `INSERT INTO sync_metadata (key, value, updated_at) VALUES ('sync_cursor', ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+        [nextCursor, nowIso],
+      );
+      return added;
+    });
+  }
 
   async enqueue(event: {
     eventId: string;

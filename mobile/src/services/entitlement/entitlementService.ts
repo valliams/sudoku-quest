@@ -34,8 +34,8 @@ export class EntitlementService {
   async refreshHintGateState(): Promise<HintGateState> {
     const now = this.nowFn();
     const todayUtc = utcDateString(now);
-    const credits = await this.hintRepo.getAvailableCredits();
-    const firstCreditId = credits[0]?.creditId ?? null;
+    let credits = await this.hintRepo.getAvailableCredits();
+    let firstCreditId = credits[0]?.creditId ?? null;
 
     const authed = await this.isAuthenticated();
     if (authed) {
@@ -52,8 +52,14 @@ export class EntitlementService {
           signatureOrIntegrityToken: remote.signatureOrIntegrityToken ?? null,
         };
         await this.hintRepo.saveEntitlementCache(snapshot);
+        if (remote.credits) {
+          await this.hintRepo.replaceAvailableCredits(remote.credits);
+          credits = await this.hintRepo.getAvailableCredits();
+          firstCreditId = credits[0]?.creditId ?? null;
+        }
 
-        if (snapshot.freeHintAvailable) {
+        // This device's own usage may not have reached the server yet.
+        if (snapshot.freeHintAvailable && !(await this.hintRepo.hasUsedFreeHintOnDate(snapshot.entitlementDate))) {
           return {
             status: 'free_available',
             entitlementDate: snapshot.entitlementDate,

@@ -19,7 +19,8 @@ import { NumberPad } from '../src/features/game/NumberPad';
 import { HintModal } from '../src/features/hints/HintModal';
 import { MAX_LIVES } from '../src/domain/gameplay/types';
 import { ACHIEVEMENT_CATALOG } from '../src/domain/progression/achievements';
-import { calculateGameXp } from '../src/domain/progression/xp';
+import { resolvePlayableDifficulty } from '../src/domain/progression/unlocks';
+import { calculateGameXp, computeLevelProgress } from '../src/domain/progression/xp';
 import type { Digit } from '../src/domain/sudoku/types';
 import { useGameStore } from '../src/state/gameStore';
 import { DIFFICULTY_LABELS } from '../src/shared/difficulty';
@@ -91,6 +92,7 @@ export default function GameScreen() {
     hintBusy,
     rewardedAdsAvailable,
     newAchievementIds,
+    newDifficulties,
     saveFailed,
   } = useGameStore(
     useShallow((s) => ({
@@ -106,6 +108,7 @@ export default function GameScreen() {
       hintBusy: s.hintBusy,
       rewardedAdsAvailable: s.rewardedAdsAvailable,
       newAchievementIds: s.newAchievementIds,
+      newDifficulties: s.newDifficulties,
       saveFailed: s.saveFailed,
     })),
   );
@@ -157,12 +160,20 @@ export default function GameScreen() {
     else router.replace('/');
   };
 
+  // Dailies (and games started before locks existed) can be harder than what is unlocked.
+  const nextDifficulty = resolvePlayableDifficulty(
+    activeGame.difficulty,
+    computeLevelProgress(statistics.totalXp).level,
+  );
+  const newGameLabel =
+    nextDifficulty === activeGame.difficulty ? 'New Game' : `Play ${DIFFICULTY_LABELS[nextDifficulty]}`;
+
   const playNext = async () => {
     // A failed daily can be retried; once solved it is done, so carry on with a regular game.
     const started =
       isDaily && activeGame.status === 'failed'
         ? await startDailyChallenge()
-        : await startNewGame(activeGame.difficulty);
+        : await startNewGame(nextDifficulty);
     if (!started) {
       showDialog('Could not start the puzzle', useGameStore.getState().lastError ?? 'Please try again.');
     }
@@ -433,6 +444,12 @@ export default function GameScreen() {
               </View>
             ) : null}
 
+            {newDifficulties.map((d) => (
+              <Text key={d} style={[styles.achievement, { color: theme.success }]}>
+                🔓 {DIFFICULTY_LABELS[d]} difficulty unlocked!
+              </Text>
+            ))}
+
             {newAchievements.map((a) => (
               <Text key={a.id} style={[styles.achievement, { color: theme.text }]}>
                 🏅 Achievement unlocked: {a.title}
@@ -488,7 +505,7 @@ export default function GameScreen() {
                   <ActivityIndicator color={theme.accentText} />
                 ) : (
                   <Text style={[styles.primaryBtnText, { color: theme.accentText }]}>
-                    {isDaily && activeGame.status === 'failed' ? 'Try Again' : 'New Game'}
+                    {isDaily && activeGame.status === 'failed' ? 'Try Again' : newGameLabel}
                   </Text>
                 )}
               </Pressable>

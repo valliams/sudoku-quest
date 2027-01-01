@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import pg from 'pg';
+import { calculateTrophies } from '../modules/leaderboard/rules.js';
 import type {
   AdRewardSessionRecord,
   AuthIdentityRecord,
@@ -81,8 +82,8 @@ function mapCredit(row: Record<string, unknown>): HintCreditRecord {
   return {
     id: String(row['id']),
     playerId: String(row['player_id']),
-    source: 'rewarded_ad',
-    rewardSessionId: String(row['reward_session_id']),
+    source: row['source'] as HintCreditRecord['source'],
+    rewardSessionId: (row['reward_session_id'] as string | null) ?? null,
     grantedAt: toIso(row['granted_at']),
     consumedAt: row['consumed_at'] ? toIso(row['consumed_at']) : null,
     consumedByEventId: (row['consumed_by_event_id'] as string | null) ?? null,
@@ -123,8 +124,11 @@ function mapLedger(row: Record<string, unknown>): ProgressionLedgerEntry {
 export class PostgresStore implements DataStore {
   public readonly pool: pg.Pool;
 
-  constructor(databaseUrl: string, onIdleError: (err: Error) => void = () => undefined) {
-    this.pool = new Pool({ connectionString: databaseUrl, max: 15, connectionTimeoutMillis: 5000 });
+  constructor(database: string | pg.Pool, onIdleError: (err: Error) => void = () => undefined) {
+    this.pool =
+      typeof database === 'string'
+        ? new Pool({ connectionString: database, max: 15, connectionTimeoutMillis: 5000 })
+        : database;
     // Without a listener, a database restart would crash the whole process. The pool reconnects.
     this.pool.on('error', onIdleError);
   }
@@ -330,6 +334,9 @@ export class PostgresStore implements DataStore {
     freeHintGameId?: string;
   }) {
     return this.withTx(async (client) => {
+      // One event at a time per player: sequence numbers must become visible in order, or a device
+      // downloading in between would move its cursor past an event that is not committed yet.
+      await client.query(`SELECT 1 FROM sync_cursors WHERE player_id = $1 FOR UPDATE`, [params.event.playerId]);
       const inserted = await client.query(
         `INSERT INTO sync_events (event_id, player_id, event_type, schema_version, payload, client_created_at, received_at, processing_status)
          VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, 'accepted')
@@ -362,8 +369,12 @@ export class PostgresStore implements DataStore {
         await client.query(
           `INSERT INTO game_records (
             id, player_id, source_event_id, puzzle_id, difficulty, outcome,
-            duration_seconds, mistakes, hints_used, is_daily_challenge, started_at, ended_at, created_at
-          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+            duration_seconds, mistakes, hints_used, is_daily_challenge, started_at, ended_at, created_at, trophies
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,
+            -- The same puzzle solved on two devices counts once.
+            CASE WHEN EXISTS (
+              SELECT 1 FROM game_records WHERE player_id = $2 AND puzzle_id = $4 AND trophies > 0
+            ) THEN 0 ELSE $14::int END)
           ON CONFLICT DO NOTHING`,
           [
             g.id,
@@ -379,6 +390,7 @@ export class PostgresStore implements DataStore {
             g.startedAt,
             g.endedAt,
             params.nowIso,
+            calculateTrophies(g, params.nowIso),
           ],
         );
       }
@@ -714,5 +726,13 @@ export class PostgresStore implements DataStore {
       [playerId],
     );
     return Number(res.rows[0]?.['cnt'] ?? 0);
+  }
+
+  async listAvailableHintCredits(playerId: string): Promise<HintCreditRecord[]> {
+    const res = await this.pool.query(
+      `SELECT * FROM hint_credits WHERE player_id = $1 AND consumed_at IS NULL ORDER BY granted_at, id`,
+      [playerId],
+    );
+    return res.rows.map(mapCredit);
   }
 }

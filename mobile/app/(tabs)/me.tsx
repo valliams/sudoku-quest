@@ -16,6 +16,7 @@ import { useGameStore } from '../../src/state/gameStore';
 import type { ThemePalette } from '../../src/shared/theme';
 import { showDialog } from '../../src/shared/dialog';
 import { useAppTheme } from '../../src/shared/useAppTheme';
+import { SIGN_IN_ENABLED } from '../../src/shared/config';
 import { formatTimeUntil } from '../../src/shared/utils';
 
 const APP_VERSION = Constants.expoConfig?.version ?? '';
@@ -23,23 +24,34 @@ const APP_VERSION = Constants.expoConfig?.version ?? '';
 export default function MeScreen() {
   const router = useRouter();
   const theme = useAppTheme();
-  const { player, statistics, unlockedAchievementIds, hintGate, pendingSyncCount } = useGameStore(
+  const { player, statistics, unlockedAchievementIds, hintGate, pendingSyncCount, syncStatus } = useGameStore(
     useShallow((s) => ({
       player: s.player,
       statistics: s.statistics,
       unlockedAchievementIds: s.unlockedAchievementIds,
       hintGate: s.hintGate,
       pendingSyncCount: s.pendingSyncCount,
+      syncStatus: s.syncStatus,
     })),
   );
   const isDark = theme.mode === 'dark';
   const levelInfo = computeLevelProgress(statistics.totalXp);
   const isLinked = player?.accountStatus === 'linked';
+  const isBackedUp = isLinked && pendingSyncCount === 0 && syncStatus !== 'signed_out';
+  const accountMeta = !isLinked
+    ? 'Sign in'
+    : syncStatus === 'signed_out'
+      ? 'Sign in again'
+      : syncStatus === 'syncing'
+        ? 'Syncing…'
+        : pendingSyncCount > 0
+          ? 'Waiting to sync'
+          : 'Up to date';
 
   const handleAbout = () => {
     showDialog(
       'About Sudoku Quest',
-      `Version ${APP_VERSION}\n\nSudoku crafted for calm, focused play. Works fully offline, with three lives per game and one free hint every day.`,
+      `Version ${APP_VERSION}\n\nSudoku crafted for calm, focused play. Playable offline, with three lives per game and one free hint every day.`,
     );
   };
 
@@ -47,7 +59,7 @@ export default function MeScreen() {
     showDialog(
       'Privacy & Data',
       isLinked
-        ? 'Your games and statistics are stored on this device. Finished games, XP and hint usage are also backed up to your account. You can delete your account in Settings.'
+        ? 'Your games and statistics are stored on this device. Finished games, XP and hint usage are also backed up to your account. If you join the leaderboard, other players see your nickname and trophies, and your district only if you share it. You can delete your account in Settings.'
         : 'Your games, notes and statistics are stored only on this device. No account is needed.',
     );
   };
@@ -84,7 +96,7 @@ export default function MeScreen() {
           icon="🏆"
           iconBg={isDark ? '#1A2D4E' : '#E3EEFD'}
           title={`Level ${levelInfo.level} · ${levelInfo.totalXp.toLocaleString()} XP`}
-          subtitle={isLinked ? 'Backed up to your account' : 'Saved on this device'}
+          subtitle={isBackedUp ? 'Backed up to your account' : 'Saved on this device'}
           theme={theme}
           onPress={() => router.navigate('/statistics')}
         />
@@ -137,12 +149,12 @@ export default function MeScreen() {
             { backgroundColor: theme.surface, borderColor: theme.border },
           ]}
         >
-          {isLinked ? (
+          {isLinked || SIGN_IN_ENABLED ? (
             <GroupRow
               icon="☁️"
               iconBg="#2563EB"
               title="Account & Sync"
-              meta={pendingSyncCount > 0 ? `${pendingSyncCount} pending` : 'Up to date'}
+              meta={accountMeta}
               theme={theme}
               onPress={() => router.push('/settings')}
             />

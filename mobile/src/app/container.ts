@@ -6,7 +6,13 @@ import {
   SettingsRepository,
   SyncRepository,
 } from '../data/repositories';
-import { ApiClient, ExpoSecureTokenStore } from '../services/api/apiClient';
+import {
+  ApiClient,
+  BrowserTokenStore,
+  ExpoSecureTokenStore,
+  type SecureTokenStore,
+} from '../services/api/apiClient';
+import { API_BASE_URL } from '../shared/config';
 import { UnavailableRewardedAdAdapter } from '../services/ads/rewardedAdAdapter';
 import { EntitlementService } from '../services/entitlement/entitlementService';
 import { SyncService } from '../services/sync/syncService';
@@ -17,7 +23,7 @@ export interface AppContainer {
   hintRepo: HintRepository;
   syncRepo: SyncRepository;
   settingsRepo: SettingsRepository;
-  tokenStore: ExpoSecureTokenStore;
+  tokenStore: SecureTokenStore;
   apiClient: ApiClient;
   syncService: SyncService;
   entitlementService: EntitlementService;
@@ -34,16 +40,13 @@ export function getAppContainer(): Promise<AppContainer> {
       const hintRepo = new HintRepository(db);
       const syncRepo = new SyncRepository(db);
       const settingsRepo = new SettingsRepository(db);
-      const tokenStore = new ExpoSecureTokenStore();
-
-      // Without a configured backend a store build stays a purely local, guest-only app.
-      const configuredUrl = process.env.EXPO_PUBLIC_API_BASE_URL?.trim();
-      const baseUrl = configuredUrl || (__DEV__ ? 'http://localhost:3000/api/v1' : '');
-      const apiClient = new ApiClient({ baseUrl, tokenStore });
+      const tokenStore =
+        process.env.EXPO_OS === 'web' ? new BrowserTokenStore() : new ExpoSecureTokenStore();
+      const apiClient = new ApiClient({ baseUrl: API_BASE_URL, tokenStore });
       const adAdapter = new UnavailableRewardedAdAdapter();
 
       const isAuthenticated = async () => {
-        if (!baseUrl) return false;
+        if (!API_BASE_URL) return false;
         try {
           return (await tokenStore.getTokens()) !== null;
         } catch {

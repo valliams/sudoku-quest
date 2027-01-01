@@ -27,6 +27,9 @@ backend/.env
 mobile/.env
 infra/certs/
 
+# Gift voucher codes are money
+*vouchers*.csv
+
 # Logs and coverage
 *.log
 coverage/

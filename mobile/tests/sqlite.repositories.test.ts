@@ -164,7 +164,8 @@ describe('Real SQLite Repositories & Durable Sync Outbox', () => {
     const res = await syncService.flushOutbox();
     expect(res).toEqual({ uploaded: 2, accepted: 1, duplicates: 1, rejected: 0, deferred: 0 });
     expect(await syncRepo.countPending()).toBe(0);
-    expect(await syncRepo.getMetadata('sync_cursor')).toBe('cursor-2');
+    // Uploading must not skip events of other devices that were not downloaded yet.
+    expect(await syncRepo.getMetadata('sync_cursor')).toBeNull();
 
     // Transient failure schedules exponential backoff
     await syncRepo.enqueue({

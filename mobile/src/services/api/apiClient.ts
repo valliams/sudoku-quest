@@ -32,6 +32,25 @@ export class ExpoSecureTokenStore implements SecureTokenStore {
   }
 }
 
+/** `expo-secure-store` has no web version; browsers keep the session in this site's own storage. */
+export class BrowserTokenStore implements SecureTokenStore {
+  async getTokens(): Promise<{ accessToken: string; refreshToken: string } | null> {
+    const accessToken = localStorage.getItem(ACCESS_KEY);
+    const refreshToken = localStorage.getItem(REFRESH_KEY);
+    return accessToken && refreshToken ? { accessToken, refreshToken } : null;
+  }
+
+  async saveTokens(tokens: { accessToken: string; refreshToken: string }): Promise<void> {
+    localStorage.setItem(ACCESS_KEY, tokens.accessToken);
+    localStorage.setItem(REFRESH_KEY, tokens.refreshToken);
+  }
+
+  async clearTokens(): Promise<void> {
+    localStorage.removeItem(ACCESS_KEY);
+    localStorage.removeItem(REFRESH_KEY);
+  }
+}
+
 export class ApiError extends Error {
   constructor(
     public readonly status: number,
@@ -59,6 +78,19 @@ export interface SyncEventSubmission {
   payload: Record<string, unknown>;
 }
 
+export interface AuthSession {
+  player: { id: string; accountLinked: boolean; displayName: string | null };
+  accessToken: string;
+  refreshToken: string;
+  expiresIn: number;
+}
+
+export interface SyncChangesResponse {
+  changes: SyncEventSubmission[];
+  nextCursor: string;
+  serverTime: string;
+}
+
 export interface SyncBatchResponse {
   results: Array<{ eventId: string; status: 'accepted' | 'duplicate' | 'rejected'; reason?: string }>;
   nextCursor: string;
@@ -72,6 +104,54 @@ export interface EntitlementApiResponse {
   serverTime: string;
   policy: string;
   signatureOrIntegrityToken?: string | null;
+  /** Unused extra hints from rewarded ads and coupons, on any device. */
+  credits?: { id: string; grantedAt: string }[];
+}
+
+export interface LeaderboardEntry {
+  rank: number;
+  nickname: string;
+  trophies: number;
+  isMe: boolean;
+}
+
+export interface Leaderboard {
+  startsAt: string;
+  endsAt: string;
+  playerCount: number;
+  /** The first 100, plus the player if ranked lower. */
+  entries: LeaderboardEntry[];
+}
+
+export interface Coupon {
+  id: string;
+  kind: 'normal' | 'premium';
+  periodType: 'weekly' | 'monthly';
+  periodStart: string;
+  rank: number;
+  hints: number;
+  redeemed: boolean;
+  /** Set when the coupon is worth a voucher instead of hints. */
+  voucher: { brand: string; value: string; expiresOn: string | null; status: 'reviewing' | 'approved' } | null;
+}
+
+export interface RevealedVoucher {
+  brand: string;
+  value: string;
+  code: string;
+  pin: string | null;
+  expiresOn: string | null;
+}
+
+export interface LeaderboardOverview {
+  joined: boolean;
+  nickname: string | null;
+  weekly: Leaderboard | null;
+  region: { code: string; name: string } | null;
+  monthly: Leaderboard | null;
+  coupons: Coupon[];
+  /** Whether winners can currently get vouchers. */
+  voucherPrizes: { weekly: boolean; monthly: boolean };
 }
 
 export interface RewardSessionCreateResponse {
@@ -100,7 +180,8 @@ export class ApiClient {
   constructor(config: ApiClientConfig) {
     this.baseUrl = config.baseUrl.replace(/\/$/, '');
     this.tokenStore = config.tokenStore;
-    this.fetchImpl = config.fetchImpl ?? fetch;
+    // Browsers reject `fetch` when it is called as a method of another object.
+    this.fetchImpl = config.fetchImpl ?? ((input, init) => fetch(input, init));
     this.timeoutMs = config.timeoutMs ?? 10_000;
   }
 
@@ -186,6 +267,9 @@ export class ApiClient {
           return false;
         }
         const data = (await res.json()) as { accessToken: string; refreshToken: string };
+        // Signing out while this request was running must not be undone by it.
+        const current = await this.tokenStore.getTokens();
+        if (current?.refreshToken !== tokens.refreshToken) return current !== null;
         await this.tokenStore.saveTokens({
           accessToken: data.accessToken,
           refreshToken: data.refreshToken,
@@ -200,24 +284,15 @@ export class ApiClient {
     return this.refreshInFlight;
   }
 
+  /** The caller stores the tokens once the local player is linked to the returned account. */
   async exchangeProviderToken(
     provider: 'google' | 'apple',
-    body: { identityToken: string; nonce?: string; guestId?: string; guestLinkProof?: string },
-  ): Promise<{ player: { id: string; accountLinked: boolean }; accessToken: string; refreshToken: string; expiresIn: number }> {
-    const res = await this.request<{
-      player: { id: string; accountLinked: boolean };
-      accessToken: string;
-      refreshToken: string;
-      expiresIn: number;
-    }>(`/auth/${provider}/exchange`, {
+    body: { identityToken: string; nonce?: string },
+  ): Promise<AuthSession> {
+    return this.request<AuthSession>(`/auth/${provider}/exchange`, {
       method: 'POST',
       body: JSON.stringify(body),
     });
-    await this.tokenStore.saveTokens({
-      accessToken: res.accessToken,
-      refreshToken: res.refreshToken,
-    });
-    return res;
   }
 
   async logout(): Promise<void> {
@@ -240,18 +315,18 @@ export class ApiClient {
     await this.tokenStore.clearTokens();
   }
 
-  async uploadSyncEvents(events: SyncEventSubmission[], cursor?: string): Promise<SyncBatchResponse> {
+  async uploadSyncEvents(events: SyncEventSubmission[]): Promise<SyncBatchResponse> {
     return this.request<SyncBatchResponse>(
       '/sync/events',
       {
         method: 'POST',
-        body: JSON.stringify({ events, cursor }),
+        body: JSON.stringify({ events }),
       },
       { auth: true },
     );
   }
 
-  async getSyncChanges(cursor?: string): Promise<{ changes: unknown[]; nextCursor: string; serverTime: string }> {
+  async getSyncChanges(cursor?: string): Promise<SyncChangesResponse> {
     const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : '';
     return this.request(`/sync/changes${query}`, { method: 'GET' }, { auth: true });
   }
@@ -297,6 +372,24 @@ export class ApiClient {
       { method: 'POST', body: JSON.stringify(body) },
       { auth: true, idempotencyKey: body.usageEventId },
     );
+  }
+
+  /** Every leaderboard request answers with the resulting overview. */
+  private leaderboardRequest(method: string, path: string, body?: unknown): Promise<LeaderboardOverview> {
+    return this.request(path, { method, body: body === undefined ? undefined : JSON.stringify(body) }, { auth: true });
+  }
+
+  getLeaderboards = () => this.leaderboardRequest('GET', '/leaderboards');
+  joinLeaderboard = () => this.leaderboardRequest('POST', '/leaderboards/membership');
+  leaveLeaderboard = () => this.leaderboardRequest('DELETE', '/leaderboards/membership');
+  changeNickname = () => this.leaderboardRequest('POST', '/leaderboards/nickname');
+  shareDistrict = (position: { latitude: number; longitude: number }) =>
+    this.leaderboardRequest('PUT', '/leaderboards/region', position);
+  stopSharingDistrict = () => this.leaderboardRequest('DELETE', '/leaderboards/region');
+  redeemCoupon = (id: string) => this.leaderboardRequest('POST', `/coupons/${encodeURIComponent(id)}/redeem`);
+
+  async revealVoucher(couponId: string): Promise<RevealedVoucher> {
+    return this.request(`/coupons/${encodeURIComponent(couponId)}/voucher`, { method: 'POST' }, { auth: true });
   }
 
   async getMe(): Promise<{ player: { id: string; accountLinked: boolean; email?: string | null; displayName?: string | null } }> {

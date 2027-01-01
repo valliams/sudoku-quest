@@ -44,6 +44,17 @@ export function formatDayLabel(isoDate: string): string {
   return `${MONTHS[(month ?? 1) - 1]} ${day}`;
 }
 
+/** Time since `iso`, e.g. "5 min ago". */
+export function formatTimeAgo(iso: string, now: Date = new Date()): string {
+  const minutes = Math.floor((now.getTime() - Date.parse(iso)) / 60_000);
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return hours === 1 ? '1 hour ago' : `${hours} hours ago`;
+  const days = Math.floor(hours / 24);
+  return days === 1 ? 'yesterday' : `${days} days ago`;
+}
+
 /** Time left until `iso`, e.g. "5h 12m". */
 export function formatTimeUntil(iso: string, now: Date = new Date()): string {
   const minutes = Math.max(1, Math.ceil((Date.parse(iso) - now.getTime()) / 60_000));

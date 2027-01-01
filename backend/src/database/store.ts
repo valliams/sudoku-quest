@@ -93,8 +93,8 @@ export interface AdRewardSessionRecord {
 export interface HintCreditRecord {
   id: string;
   playerId: string;
-  source: 'rewarded_ad';
-  rewardSessionId: string;
+  source: 'rewarded_ad' | 'coupon';
+  rewardSessionId: string | null;
   grantedAt: string;
   consumedAt: string | null;
   consumedByEventId: string | null;
@@ -223,4 +223,5 @@ export interface DataStore {
   }>;
 
   countAvailableHintCredits(playerId: string): Promise<number>;
+  listAvailableHintCredits(playerId: string): Promise<HintCreditRecord[]>;
 }

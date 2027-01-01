@@ -166,6 +166,32 @@ describe('Game store', () => {
     expect(store.getState().inProgressGames.map((g) => g.id)).toEqual([regularId]);
   });
 
+  it('locks harder difficulties until the level is reached, and again after a reset', async () => {
+    const store = await launch();
+    expect(await store.getState().startNewGame('medium')).toBe(false);
+    expect(store.getState().lastError).toBe('Medium unlocks at Level 3.');
+    expect(store.getState().activeGame).toBeNull();
+
+    // Level 3 needs 600 XP; a flawless, hint-free Easy win is worth 110.
+    for (let win = 1; win <= 5; win++) {
+      await store.getState().startNewGame('easy');
+      await solve(store);
+      expect(store.getState().newDifficulties).toEqual([]);
+    }
+    expect(await store.getState().startNewGame('medium')).toBe(false);
+    await store.getState().startNewGame('easy');
+    await solve(store);
+    expect(store.getState().newDifficulties).toEqual(['medium']);
+
+    const reopened = await launch();
+    expect(await reopened.getState().startNewGame('hard')).toBe(false);
+    expect(await reopened.getState().startNewGame('medium')).toBe(true);
+    expect(reopened.getState().activeGame!.difficulty).toBe('medium');
+
+    await reopened.getState().resetLocalData();
+    expect(await reopened.getState().startNewGame('medium')).toBe(false);
+  });
+
   it('ends the game on the third mistake', async () => {
     const store = await launch();
     await store.getState().startNewGame('easy');
